@@ -289,7 +289,7 @@ Topology and execution are independent: the Lab supports single-pool or regional
 
 Each region is an aggregate FIFO compute pool. `servers × slots_per_server` sets pooled concurrent capacity; `servers × queue_per_server` sets pooled waiting capacity. Sampled service time is divided by `compute`. CPU occupancy is occupied slots / slots, not measured CPU usage. Load averages are exponentially weighted executing-plus-waiting demand at 60/300/900 seconds, initialized at zero. No per-server placement or failure behavior is implied.
 
-The directed `latency_ms` matrix describes illustrative regional RTT assumptions. Selecting a source region copies its row into `client_latency_ms`. The explicit client RTT vector is authoritative for request travel and can be edited independently. Each request travels half of that RTT to its target, then waits/computes, then travels half back. The matrix does not introduce additional inter-region hops or downstream calls. Telemetry is immediate, without network reporting delay.
+The directed `latency_ms` matrix describes illustrative regional RTT assumptions. Selecting a source region copies its row into `client_latency_ms`. The explicit client RTT vector is authoritative for request travel and can be edited independently. Each request travels half of that RTT to its target, then waits/computes, then travels half back. The matrix does not introduce additional inter-region hops or downstream calls. By default routing reads current load. Optional `load_report_interval` (seconds, 0–60, default 0) makes routing read load reports refreshed every interval instead: least-loaded, nearest-under-load, client failover and migration decisions use the latest report, while admission at the target still uses its real slots and queue. Snapshots report `telemetry: "delayed"` when the interval is positive.
 
 Regional policies are separate from individual-server least-active:
 
@@ -322,9 +322,12 @@ Regional configuration fields:
   "arrival_rate": 100,
   "service_min": 0.1,
   "service_max": 1,
-  "seed": 42
+  "seed": 42,
+  "load_report_interval": 0
 }
 ```
+
+`load_report_interval` is optional in one-shot and continuous regional runs. Reports are taken at 0, N, 2N, … seconds, before any event at that time; with 0 or omitted, results are identical to live load.
 
 Client RTT defaults to the source row if omitted. Names must be unique, trimmed and at most 64 characters; use 1–12 regions. Matrices/vectors must match region count, with finite nonnegative RTTs up to 60,000 ms. Regional capacity is capped across all regions at 100,000 servers, 400,000 processing slots, and 1,000,000 waiting places. Regional runs retain the existing one-shot request and runtime limits. Effective service times must be 1 ns–3,600 seconds; seed is an integer in `[0, 2^32−1]`.
 

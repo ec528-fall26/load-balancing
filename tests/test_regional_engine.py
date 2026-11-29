@@ -244,5 +244,83 @@ class LiveTests(unittest.TestCase):
             Region('bad', slots_per_server=0)
 
 
+    def test_load_report_interval_zero_matches_live_load(self):
+        regions, matrix = PRESETS['US · balanced']
+        for policy in ('round_robin', 'least_loaded', 'nearest', 'nearest_under_load'):
+            with self.subTest(policy=policy):
+                live = LiveSimulation(regions, matrix, arrival_rate=150, policy=policy, seed=42)
+                zero = LiveSimulation(regions, matrix, arrival_rate=150, policy=policy, seed=42,
+                                      load_report_interval=0)
+                live.run_once(5)
+                zero.run_once(5)
+                self.assertEqual(zero.report(), live.report())
+                self.assertEqual(zero.response_sum, live.response_sum)
+                self.assertEqual(zero.load_reports, 0)
+
+    def test_delayed_load_reports_route_on_an_old_snapshot(self):
+        # Two equal regions; region a is nearer. Four 1 s requests arrive in the first second.
+        def run(interval):
+            sim = LiveSimulation([Region('a', 1, 4, 1, 10), Region('b', 1, 4, 1, 10)],
+                                 [[2, 12], [12, 2]], arrival_rate=4, service_min=1,
+                                 service_max=1, policy='least_loaded', seed=1,
+                                 load_report_interval=interval)
+            sim.run_once(1)
+            self.check_conservation(sim)
+            return sim
+        live, stale = run(0), run(1)
+        # Live load sees each request land, so traffic alternates.
+        self.assertEqual([p.completed for p in live.pools], [2, 2])
+        # The t=0 report says both regions are empty, so all four pick the nearer one.
+        self.assertEqual([p.completed for p in stale.pools], [4, 0])
+        self.assertEqual(stale.rejected, 0)
+        self.assertEqual(stale.load_reports, 2)
+
+    def test_stale_load_reports_hurt_load_aware_policies_not_round_robin(self):
+        regions, matrix = PRESETS['US · balanced']
+
+        def run(policy, interval):
+            sim = LiveSimulation(regions, matrix, arrival_rate=196, policy=policy, seed=42,
+                                 load_report_interval=interval)
+            sim.run_once(20)
+            self.check_conservation(sim)
+            return sim
+        for policy in ('least_loaded', 'nearest_under_load'):
+            with self.subTest(policy=policy):
+                current, stale = run(policy, 0), run(policy, 2)
+                self.assertEqual(current.rejected, 0)
+                self.assertGreater(stale.rejected, 0.2 * stale.offered)
+                self.assertGreater(stale.response_sum / stale.completed,
+                                   current.response_sum / current.completed)
+        # Round robin ignores load, so stale reports cannot change its decisions.
+        current, stale = run('round_robin', 0), run('round_robin', 2)
+        self.assertEqual(stale.report(), current.report())
+        self.assertEqual(stale.response_sum, current.response_sum)
+
+    def test_delayed_reports_do_not_depend_on_live_tick_size(self):
+        regions, matrix = PRESETS['US · balanced']
+        for weights, migration in ((None, False), ([70, 20, 10], True)):
+            results = []
+            for step, budget in ((0.05, 3), (0.5, 20000), (5, 7)):
+                sim = LiveSimulation(regions, matrix, arrival_rate=196, policy='least_loaded', seed=11,
+                                     client_weights=weights, client_migration=migration,
+                                     load_report_interval=0.3)
+                now = 0.0
+                while now < 15:
+                    now = min(15, round(now + step, 10))
+                    while not sim.advance(now, max_events=budget):
+                        pass
+                results.append((sim.offered, sim.completed, sim.rejected, sim.response_sum,
+                                sim.report(), sim.load_reports))
+            with self.subTest(clients=weights is not None):
+                self.assertEqual(results[0], results[1])
+                self.assertEqual(results[0], results[2])
+
+    def test_load_report_interval_validation(self):
+        regions, matrix = PRESETS['US · balanced']
+        for bad in (-1, 60.5, float('nan'), float('inf'), True, '1', None):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, 'Load report interval'):
+                    LiveSimulation(regions, matrix, load_report_interval=bad)
+
 if __name__ == '__main__':
     unittest.main()

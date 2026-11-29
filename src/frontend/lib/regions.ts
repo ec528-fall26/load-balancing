@@ -14,6 +14,8 @@ export type RegionalTopology = {
   source: number;
   client_weights?: number[];
   client_migration?: boolean;
+  /** Seconds between load reports used by routing; 0 or absent = live load. */
+  load_report_interval?: number;
 };
 
 export const initialRegions: RegionalTopology = {
@@ -63,7 +65,7 @@ export type RegionalSummary = {
   topology: "regions";
   model: "aggregate_regional_pools";
   history_limit?: number;
-  telemetry?: "immediate";
+  telemetry?: "immediate" | "delayed";
   retention?: {pending_events:number;response_values:number;history_points:number};
   config: RegionalConfig;
   simulation_time: number;

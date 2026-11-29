@@ -160,6 +160,13 @@ export function settings(config: CompareConfig): Setting[] {
   }
   return [
     ...common,
+    {
+      key: "load_report_interval",
+      label: "Load report interval (s)",
+      group: "Routing",
+      value: config.load_report_interval ?? 0,
+      step: 0.25,
+    },
     ...config.regions.flatMap((r, i) => [
       ...(
         [
@@ -280,6 +287,10 @@ export function validWorkspaceConfig(
     c.client_latency_ms.length === c.regions.length &&
     c.client_latency_ms.every((n) => num(n) && n >= 0 && n <= 60000) &&
     Object.hasOwn(regionalPolicies, c.policy) &&
+    (c.load_report_interval === undefined ||
+      (num(c.load_report_interval) &&
+        c.load_report_interval >= 0 &&
+        c.load_report_interval <= 60)) &&
     int(c.seed, 0, 2 ** 32 - 1) &&
     num(c.arrival_rate) &&
     c.arrival_rate >= 0 &&

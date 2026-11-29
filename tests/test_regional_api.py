@@ -90,12 +90,36 @@ class RegionalAPITests(unittest.TestCase):
             self.assertEqual(invalid.status_code, 422)
             self.assertIn('100,001 exceeds the 100,000 limit', invalid.text)
 
+    def test_delayed_load_reports_in_one_shot_and_continuous_runs(self):
+        with TestClient(create_app(session_limits=SessionLimits(max_sessions=1,tick_seconds=.01))) as c:
+            config={**CONFIG,'policy':'least_loaded','load_report_interval':1,'duration':1}
+            r=c.post('/v1/regions/run',json={'config':config})
+            self.assertEqual(r.status_code,200,r.text)
+            s=r.json()['summary']; self.conserve(s)
+            self.assertEqual(s['config']['load_report_interval'],1)
+            self.assertEqual(s['telemetry'],'delayed')
+            normalized=checked_regional_config(config,Limits(),SessionLimits())
+            self.assertEqual(s,RegionalSimulation(normalized).run_once(1).snapshot(history_limit=240))
+            live=c.post('/v1/regions/run',json={'config':{**config,'load_report_interval':0}}).json()['summary']
+            self.assertEqual(live['telemetry'],'immediate')
+            r=c.post('/v1/sessions',json={'config':{**CONFIG,'load_report_interval':.5},'speed':10,'paused':True})
+            self.assertEqual(r.status_code,201,r.text)
+            url=f"/v1/sessions/{r.json()['session_id']}"
+            c.post(url+'/commands',json={'action':'resume'})
+            sleep(.12)
+            s=c.post(url+'/commands',json={'action':'pause'}).json()
+            self.conserve(s); self.assertGreater(s['simulation_time'],.1)
+            self.assertEqual(s['telemetry'],'delayed')
+            self.assertEqual(s['config']['load_report_interval'],.5)
+            self.assertEqual(c.delete(url).status_code,200)
+
     def test_invalid_regional_contracts_fail_before_workers_start(self):
         bad=[{'source':True},{'source':2},{'policy':'least_active'},{'seed':True},{'service_min':0},{'service_min':2},
              {'latency_ms':[[0]]},{'latency_ms':[[0,-1],[1,0]]},{'latency_ms':[[0,True],[1,0]]},
              {'client_latency_ms':[1]},{'client_latency_ms':[True,0]}, {'client_latency_ms':[1001,0]},
              {'arrival_rate':True},{'duration':1},{'extra':1}, {'regions':[{'name':'east'},{'name':'east'}]},
-             {'regions':[{'name':'a','servers':100001},{'name':'b'}]},{'regions':[{'name':' a '}]}, {'regions':[{'name':'a','compute':1e-300}]}]
+             {'regions':[{'name':'a','servers':100001},{'name':'b'}]},{'regions':[{'name':' a '}]}, {'regions':[{'name':'a','compute':1e-300}]},
+             {'load_report_interval':-1},{'load_report_interval':61},{'load_report_interval':True},{'load_report_interval':'1'}]
         app=create_app()
         with TestClient(app) as c:
             for change in bad:

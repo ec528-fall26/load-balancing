@@ -212,7 +212,7 @@ def checked_session_config(values, limits, session_limits):
 def checked_regional_config(values, limits, session_limits, *, continuous=False):
     """Normalize a distinct regional schema; never reinterpret a server policy."""
     allowed = {'topology','regions','latency_ms','client_latency_ms','source','policy',
-               'arrival_rate','service_min','service_max','seed'} | ({'client_weights', 'client_migration'} if continuous else {'duration'})
+               'arrival_rate','service_min','service_max','seed','load_report_interval'} | ({'client_weights', 'client_migration'} if continuous else {'duration'})
     try:
         if set(values)-allowed or values.get('topology') != 'regions':
             raise ValueError('Use the regional schema; unknown fields or continuous duration are not allowed.')
@@ -252,7 +252,7 @@ def checked_regional_config(values, limits, session_limits, *, continuous=False)
         config = dict(topology='regions', regions=[asdict(r) for r in regions], latency_ms=matrix,
             client_latency_ms=values.get('client_latency_ms',matrix[source]), source=source,
             arrival_rate=rate,service_min=low,service_max=high,seed=seed,policy=values.get('policy','least_loaded'))
-        config.update({key: values[key] for key in ('client_weights', 'client_migration') if key in values})
+        config.update({key: values[key] for key in ('client_weights', 'client_migration', 'load_report_interval') if key in values})
         if 'client_weights' in values and values['client_weights'] is None:
             raise ValueError('Client weights must be an array.')
         # Verify the engine contract, including client RTT and regional policy.

@@ -88,7 +88,7 @@ distributed session ownership, autoscaling, or automatic failover.
 | --- | --- | --- |
 | Simple single pool | One-shot and continuous | Finite execution slots, bounded waiting FIFO, optional processing-rate multipliers, and configurable server availability and repair time. |
 | Main Lab CPU/I/O | One-shot and continuous | CPU -> shared finite I/O -> CPU, with CPU-ready FIFO and per-server outstanding admission caps. I/O releases CPU but retains admission capacity. |
-| Regions | One-shot and continuous | Aggregate compute pools, configurable request/reply transit, and current load knowledge. Continuous runs support manual datacenter outages and optional client migration. No per-server regional scheduling or delayed telemetry. |
+| Regions | One-shot and continuous | Aggregate compute pools, configurable request/reply transit, and current load knowledge. Continuous runs support manual datacenter outages and optional client migration. Optional delayed load reports (routing on load refreshed every N seconds). No per-server regional scheduling. |
 | Sharded service | One-shot | Coordinator, one/two/four required calls, parallel/serial dispatch, CPU/I/O, deadlines, slowdown, and a seeded outage with recovery. |
 | A-24 research | Script and research view | Separate CPU/I/O model with unbounded I/O delay. Its results do not characterize the main Lab's finite shared I/O resource. |
 
@@ -770,7 +770,43 @@ uv run --locked python -c "from lbsim.regional_engine import LiveSimulation; fro
 
 Expect `nearest 477 173 1.485 [477, 0, 0]` and
 `nearest_under_load 650 0 0.559 [335, 281, 34]`. This uses current load knowledge
-and an illustrative RTT matrix, not measured WAN conditions or delayed reports.
+and an illustrative RTT matrix, not measured WAN conditions. See [delayed load reports](#delayed-load-reports-a-20) for routing on stale load.
+
+### Delayed load reports (A-20)
+
+Real balancers learn server load from periodic reports, so routing works from
+numbers that may be seconds old. Set **Load report interval (s)** in regional
+Setup (API field `load_report_interval`). Routing then reads each region's
+(executing + waiting + outbound) count from the most recent report, taken every
+N seconds; admission at the chosen region still uses its real slots and queue.
+An interval of 0 is the original live-load model with identical results.
+
+Stale reports cause **herding**: every request routed between two reports sees
+the same "emptiest" region and goes there. Round robin ignores load, so it is
+unaffected. Same preset, 196 requests/s (90% of nominal capacity) for 20 s,
+seed 42:
+
+| Load report interval | Least loaded rejected / mean | Nearest under 90% load | Round robin |
+| ---: | ---: | ---: | ---: |
+| 0 s (live) | 0 / 0.583 s | 0 / 0.583 s | 0 / 0.586 s |
+| 0.5 s | 0 / 0.830 s | 0 / 0.830 s | 0 / 0.586 s |
+| 1 s | 139 / 1.178 s | 139 / 1.178 s | 0 / 0.586 s |
+| 2 s | 1,308 / 1.406 s | 1,309 / 1.388 s | 0 / 0.586 s |
+
+Each run offers 3,920 requests. Load-aware routing degrades as reports age, and
+with 2 s reports it rejects a third of traffic while round robin rejects none.
+Across seeds 42–44 the 2 s rejection rate averages about 33% for both load-aware policies.
+
+```sh
+uv run --locked python -c "from lbsim.regional_engine import LiveSimulation; from lbsim.regions import PRESETS; regions,matrix=PRESETS['US · balanced']; runs=[(p,d,LiveSimulation(regions,matrix,source=0,policy=p,arrival_rate=196,service_min=.1,service_max=1.,seed=42,load_report_interval=d)) for p in ('least_loaded','nearest_under_load','round_robin') for d in (0,0.5,1,2)]; [s.run_once(20) for _,_,s in runs]; [print(p,d,s.offered,s.rejected,round(s.response_sum/s.completed,3)) for p,d,s in runs]"
+```
+
+Each line prints policy, interval, offered, rejected and mean response time,
+matching the table, in a few seconds. Limits: reports are synchronized for all
+regions and carry no per-region network delay; outage detection itself is
+immediate. Tests cover interval 0 parity, a hand-checked two-region case where
+four requests herd onto one region, the whole-run degradation above, and API
+validation.
 
 ### Continuous regional outages and client migration
 
@@ -937,7 +973,7 @@ significance or confidence intervals.
 | Boundary or remaining work | Current status and next validation needed |
 | --- | --- |
 | Production workload realism | Regular arrivals, sampled demands, and illustrative RTTs. Trace-driven/bursty traffic and more repeated trials are needed before production conclusions. |
-| Reliability and stale information | Seeded shard outages/slowdown, manual continuous regional outages, client migration, and [single-pool server outages](simulation-model.md#server-availability-and-outages) are implemented. Automatic regional failure detection, retries/replication, and delayed load telemetry are outside the demonstrated model. Announce any proposal-scope revision at the demo. |
+| Reliability and stale information | Seeded shard outages/slowdown, manual continuous regional outages, client migration, [single-pool server outages](simulation-model.md#server-availability-and-outages), and [delayed regional load reports](#delayed-load-reports-a-20) are implemented. Automatic regional failure detection and replication are outside the demonstrated model. Announce any proposal-scope revision at the demo. |
 | Portable saved-run coverage | Version one supports simple single-pool runs without custom processing rates or availability settings. CPU/I/O, regions, shards, and these additional settings require an extended versioned schema and replay validation. Browser-local setups, portable run files, and temporary recordings are distinct features. |
 | Durable or distributed state | Sessions/recordings expire and restart loses them. Accounts, durable saves, distributed ownership, and automatic failover are not established by manual compute scaling. |
 | Deployment validation | Compose/Kubernetes provide separate compute/state routing. Their presence does not prove autoscaling, high availability, public security, or concurrent-user capacity. Base-image tags remain mutable. |

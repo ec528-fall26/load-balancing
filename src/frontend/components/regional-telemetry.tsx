@@ -130,8 +130,11 @@ export function RegionalTelemetry({
         <h2 className="text-xl font-semibold">Regional datacenters</h2>
         <p className="caption">
           Aggregate compute pools; slots are pooled within each region. RTT
-          assumptions are illustrative; load reports are immediate. No
-          inter-region downstream calls or individual-server failures are
+          assumptions are illustrative;{" "}
+          {s.config.load_report_interval
+            ? `routing uses load reports refreshed every ${s.config.load_report_interval} s.`
+            : "load reports are immediate."}{" "}
+          No inter-region downstream calls or individual-server failures are
           modeled.
         </p>
       </div>
