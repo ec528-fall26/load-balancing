@@ -291,6 +291,13 @@ export function LiveSessionPanel({
                   }
                 : undefined
             }
+            onRegionDrain={
+              active
+                ? (index) => {
+                    void live.command("drain_region", index);
+                  }
+                : undefined
+            }
           />
         </>
       ) : (

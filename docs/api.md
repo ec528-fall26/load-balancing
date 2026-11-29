@@ -157,6 +157,7 @@ The returned `session_id` is opaque. Commands are:
 {"action":"fail_server","value":0}
 {"action":"fail_region","value":0}
 {"action":"restore_region","value":0}
+{"action":"drain_region","value":0}
 ```
 
 Pause/resume do not accept values. Rate is finite, 0–100,000 requests/s;
@@ -347,9 +348,9 @@ Use the [Lab quick start](../README.md#quick-start) and the [regional walkthroug
 
 #### Manual datacenter outages
 
-In a continuous regional run, use **Take offline** or **Restore** on a
-datacenter card. The session API accepts `fail_region` and `restore_region`
-with the zero-based index in `value`. Commands take effect at the worker's
+In a continuous regional run, use **Drain**, **Take offline** or **Restore** on a
+datacenter card. The session API accepts `drain_region`, `fail_region` and
+`restore_region` with the zero-based index in `value`. Commands take effect at the worker's
 current simulation time and can be issued while paused.
 
 Taking a region offline rejects its running, queued, and outbound requests.
@@ -357,6 +358,15 @@ Responses already returning to clients still arrive. Every regional policy
 selects from healthy regions. If all regions are offline, new requests count
 as rejected without a destination. Restoring a region makes its slots
 available for new work. Rejected requests are never retried automatically.
+
+**Drain** is the graceful alternative: the region stays online but leaves
+routing immediately, so policies and client failover choose other regions.
+Requests already travelling to it, queued there or running there complete
+normally, and nothing is rejected. Snapshots report `draining: true` until
+**Restore**. **Take offline** during a drain rejects whatever is still in the
+region; after the drain empties it, taking it offline loses nothing. A region
+that is offline must be restored before it can be drained. Draining every
+region rejects new arrivals while accepted work finishes.
 
 ## Bounded one-shot responses and recorded playback
 

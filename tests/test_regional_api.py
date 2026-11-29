@@ -77,6 +77,24 @@ class RegionalAPITests(unittest.TestCase):
                 self.assertTrue(snapshot['regions'][1]['online'])
                 self.conserve(snapshot)
 
+    def test_drain_region_command_keeps_region_online_until_restored(self):
+        with TestClient(create_app()) as client:
+            created = client.post('/v1/sessions', json={'config': CONFIG, 'paused': True})
+            self.assertEqual(created.status_code, 201, created.text)
+            path = f"/v1/sessions/{created.json()['session_id']}/commands"
+            self.assertEqual(client.post(path, json={'action': 'drain_region', 'value': 2}).status_code, 422)
+            self.assertEqual(client.post(path, json={'action': 'drain_region', 'value': None}).status_code, 422)
+            snapshot = client.post(path, json={'action': 'drain_region', 'value': 0}).json()
+            self.assertEqual((snapshot['regions'][0]['online'], snapshot['regions'][0]['draining']), (True, True))
+            self.assertEqual(snapshot['regions'][1]['draining'], False)
+            self.assertEqual(snapshot['commands'][-1]['action'], 'drain_region')
+            self.conserve(snapshot)
+            snapshot = client.post(path, json={'action': 'restore_region', 'value': 0}).json()
+            self.assertEqual((snapshot['regions'][0]['online'], snapshot['regions'][0]['draining']), (True, False))
+            client.post(path, json={'action': 'fail_region', 'value': 0})
+            # A crashed region must be restored before it can be drained.
+            self.assertEqual(client.post(path, json={'action': 'drain_region', 'value': 0}).status_code, 422)
+
     def test_regional_capacity_supports_100000_servers(self):
         config = deepcopy(CONFIG)
         config['regions'][0].update(servers=50_000, slots_per_server=4, queue_per_server=10)

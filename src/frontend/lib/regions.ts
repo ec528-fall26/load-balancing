@@ -96,6 +96,7 @@ export type RegionalSummary = {
     waiting: number;
     outbound: number;
     online?: boolean;
+    draining?: boolean;
     queue_limit: number;
     cpu_occupancy: number;
     compute: number;
@@ -227,6 +228,7 @@ export function acceptRegionalSummary(
         c(r.queue_limit) &&
         r.waiting <= r.queue_limit &&
         (r.online === undefined || typeof r.online === "boolean") &&
+        (r.draining === undefined || typeof r.draining === "boolean") &&
         (r.online === false
           ? r.free_slots === 0 && r.running === 0 && r.waiting === 0 && r.outbound === 0
           : r.free_slots === r.slots - r.running) &&

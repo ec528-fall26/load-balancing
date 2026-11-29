@@ -114,11 +114,13 @@ export function RegionalTelemetry({
   summary: s,
   oneShot = false,
   onRegionChange,
+  onRegionDrain,
   controlsBusy = false,
 }: {
   summary: RegionalSummary;
   oneShot?: boolean;
   onRegionChange?: (index: number, online: boolean) => void;
+  onRegionDrain?: (index: number) => void;
   controlsBusy?: boolean;
 }) {
   return (
@@ -175,14 +177,24 @@ export function RegionalTelemetry({
                   variant={
                     r.online === false
                       ? "destructive"
-                      : r.waiting
+                      : r.draining || r.waiting
                       ? "waiting"
                       : r.running
                         ? "executing"
                         : "secondary"
                   }
                 >
-                  {r.online === false ? "Offline" : r.waiting ? "Queued" : r.running ? "Executing" : "Idle"}
+                  {r.online === false
+                    ? "Offline"
+                    : r.draining
+                      ? r.running || r.waiting || r.outbound
+                        ? "Draining"
+                        : "Drained"
+                      : r.waiting
+                        ? "Queued"
+                        : r.running
+                          ? "Executing"
+                          : "Idle"}
                 </Badge>
               </div>
               <CardDescription>
@@ -192,16 +204,43 @@ export function RegionalTelemetry({
             </CardHeader>
             <CardContent className="flex flex-col gap-3">
               {onRegionChange && r.online !== undefined && (
-                <Button
-                  variant={r.online ? "outline" : "secondary"}
-                  size="sm"
-                  className="self-start"
-                  disabled={controlsBusy}
-                  aria-label={r.online ? `Take ${r.name} offline` : `Restore ${r.name}`}
-                  onClick={() => onRegionChange(index, !r.online)}
-                >
-                  {r.online ? "Take offline" : "Restore"}
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  {onRegionDrain && r.online && !r.draining && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={controlsBusy}
+                      aria-label={`Drain ${r.name}`}
+                      title="Stop sending new requests here; work already accepted finishes."
+                      onClick={() => onRegionDrain(index)}
+                    >
+                      Drain
+                    </Button>
+                  )}
+                  {r.online && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={controlsBusy}
+                      aria-label={`Take ${r.name} offline`}
+                      title="Crash: requests in progress here are rejected."
+                      onClick={() => onRegionChange(index, false)}
+                    >
+                      Take offline
+                    </Button>
+                  )}
+                  {(!r.online || r.draining) && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={controlsBusy}
+                      aria-label={`Restore ${r.name}`}
+                      onClick={() => onRegionChange(index, true)}
+                    >
+                      Restore
+                    </Button>
+                  )}
+                </div>
               )}
               <Progress
                 aria-label={`${r.name} CPU slot occupancy`}

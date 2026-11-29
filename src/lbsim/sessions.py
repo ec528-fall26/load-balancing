@@ -149,11 +149,14 @@ def session_worker(connection, config, limits, speed, paused):
                         paused = False
                     elif action == "set_rate":
                         engine.set_rate(message["value"])
-                    elif action in ("fail_region", "restore_region"):
+                    elif action in ("fail_region", "restore_region", "drain_region"):
                         try:
                             if not isinstance(engine, RegionalSimulation):
                                 raise ValueError("Datacenter controls require a regional session.")
-                            engine.set_region_online(message["value"], action == "restore_region")
+                            if action == "drain_region":
+                                engine.drain_region(message["value"])
+                            else:
+                                engine.set_region_online(message["value"], action == "restore_region")
                         except ValueError as error:
                             connection.send(dict(_command_error=str(error), _activity=last_activity))
                             continue

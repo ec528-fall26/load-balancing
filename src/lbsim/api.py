@@ -179,7 +179,7 @@ class SessionRequest(BaseModel):
 class SessionCommand(BaseModel):
     model_config = ConfigDict(extra='forbid')
     action: Literal[
-        'pause', 'resume', 'set_rate', 'set_speed', 'fail_region', 'restore_region', 'fail_server'
+        'pause', 'resume', 'set_rate', 'set_speed', 'fail_region', 'restore_region', 'drain_region', 'fail_server'
     ]
     value: StrictFloat | StrictInt | None = None
 
@@ -279,7 +279,7 @@ def checked_command(action, value, session_limits):
     if action in ('pause', 'resume'):
         if value is not None:
             raise APIError(422, 'INVALID_COMMAND', 'Pause/resume commands do not take a value.')
-    elif action in ('fail_region', 'restore_region'):
+    elif action in ('fail_region', 'restore_region', 'drain_region'):
         if type(value) is not int or not 0 <= value < 12:
             raise APIError(422, 'INVALID_COMMAND', 'Provide a zero-based region index.')
     elif action == 'fail_server':

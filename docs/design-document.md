@@ -88,7 +88,7 @@ distributed session ownership, autoscaling, or automatic failover.
 | --- | --- | --- |
 | Simple single pool | One-shot and continuous | Finite execution slots, bounded waiting FIFO, optional processing-rate multipliers, and configurable server availability and repair time. |
 | Main Lab CPU/I/O | One-shot and continuous | CPU -> shared finite I/O -> CPU, with CPU-ready FIFO and per-server outstanding admission caps. I/O releases CPU but retains admission capacity. |
-| Regions | One-shot and continuous | Aggregate compute pools, configurable request/reply transit, and current load knowledge. Continuous runs support manual datacenter outages and optional client migration. Optional delayed load reports (routing on load refreshed every N seconds). No per-server regional scheduling. |
+| Regions | One-shot and continuous | Aggregate compute pools, configurable request/reply transit, and current load knowledge. Continuous runs support manual datacenter outages, graceful drains, and optional client migration. Optional delayed load reports (routing on load refreshed every N seconds). No per-server regional scheduling. |
 | Sharded service | One-shot | Coordinator, one/two/four required calls, parallel/serial dispatch, CPU/I/O, deadlines, slowdown, and a seeded outage with recovery. |
 | A-24 research | Script and research view | Separate CPU/I/O model with unbounded I/O delay. Its results do not characterize the main Lab's finite shared I/O resource. |
 
@@ -856,6 +856,32 @@ Choose **Per-request failover only** to compare the same workload with gradual
 migration disabled. During a manual outage, the affected datacenter rejects
 its queued, executing, and outbound work. Responses already sent can arrive.
 
+#### Crash vs graceful drain (A-21)
+
+Select **Drain** instead of **Take offline** to take a datacenter out of service
+the way operators do for maintenance. New requests route elsewhere at once,
+but work the region already accepted (travelling to it, queued, or running)
+finishes. The card shows **Draining**, then **Drained** when empty; **Restore**
+returns it to routing. Same scenario as above, us-east-1 taken out at 10 s and
+restored at 20 s:
+
+| us-east-1 at 10 s: 15 running | Take offline (crash) | Drain |
+| --- | ---: | ---: |
+| Requests lost at the switch | 15 | 0 |
+| In-progress requests finished afterwards | 0 | 15 |
+| New requests routed to us-east-1 while out | 0 | 0 |
+| us-east-1 empty at | 10.1 s | 10.8 s |
+| Rejected by 35 s (of 1,926 offered) | 15 | 0 |
+
+```sh
+uv run --locked python experiments/compare_crash_drain.py
+```
+
+The script prints both runs as JSON in under a second. Tests also cover
+requests already in transit when a drain starts (admitted, not rejected),
+crashing a region mid-drain (only the remainder is rejected), draining every
+region, command validation, and restore.
+
 ### Sharded service: slowdown, outage, and call order
 
 ```sh
@@ -973,7 +999,7 @@ significance or confidence intervals.
 | Boundary or remaining work | Current status and next validation needed |
 | --- | --- |
 | Production workload realism | Regular arrivals, sampled demands, and illustrative RTTs. Trace-driven/bursty traffic and more repeated trials are needed before production conclusions. |
-| Reliability and stale information | Seeded shard outages/slowdown, manual continuous regional outages, client migration, [single-pool server outages](simulation-model.md#server-availability-and-outages), and [delayed regional load reports](#delayed-load-reports-a-20) are implemented. Automatic regional failure detection and replication are outside the demonstrated model. Announce any proposal-scope revision at the demo. |
+| Reliability and stale information | Seeded shard outages/slowdown, manual continuous regional outages and graceful drains, client migration, [single-pool server outages](simulation-model.md#server-availability-and-outages), and [delayed regional load reports](#delayed-load-reports-a-20) are implemented. Automatic regional failure detection and replication are outside the demonstrated model. Announce any proposal-scope revision at the demo. |
 | Portable saved-run coverage | Version one supports simple single-pool runs without custom processing rates or availability settings. CPU/I/O, regions, shards, and these additional settings require an extended versioned schema and replay validation. Browser-local setups, portable run files, and temporary recordings are distinct features. |
 | Durable or distributed state | Sessions/recordings expire and restart loses them. Accounts, durable saves, distributed ownership, and automatic failover are not established by manual compute scaling. |
 | Deployment validation | Compose/Kubernetes provide separate compute/state routing. Their presence does not prove autoscaling, high availability, public security, or concurrent-user capacity. Base-image tags remain mutable. |

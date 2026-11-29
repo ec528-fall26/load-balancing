@@ -22,6 +22,8 @@ from lbsim.policies import RoutingContext, create_policy, supports_policy
 class Pool:
     region: Region
     online: bool = True
+    # Draining: no new routing, but in-transit, queued and running work finishes.
+    draining: bool = False
     running: int = 0
     flying: int = 0
     waiting: deque = field(default_factory=deque)
@@ -129,7 +131,7 @@ class LiveSimulation:
             region = self.routing.choose()
             return region, self.client_latency_ms[region]
         origin, region = self.clients.preferred_route()
-        if not self.pools[region].online or self._seen_demand(region) >= self.regions[region].slots:
+        if region not in self.online_regions or self._seen_demand(region) >= self.regions[region].slots:
             region = self.client_routing[origin].choose()
         self.clients.routed[origin][region] += 1
         return region, self.latency_ms[origin][region]
@@ -145,11 +147,13 @@ class LiveSimulation:
         if type(index) is not int or not 0 <= index < len(self.pools):
             raise ValueError("Choose a region in this session.")
         pool = self.pools[index]
-        if pool.online == online:
+        if pool.online == online and not pool.draining:
             return
         pool.integrate_load(self.now)
         pool.online = online
-        self.online_regions = tuple(i for i, p in enumerate(self.pools) if p.online)
+        # Restore ends a drain; a crash supersedes it.
+        pool.draining = False
+        self._refresh_routable()
         if not online:
             rejected = pool.running + pool.flying + len(pool.waiting)
             pool.rejected += rejected
@@ -160,6 +164,29 @@ class LiveSimulation:
             self.events = [event for event in self.events
                            if event[4] != index or event[3] == 'response']
             heapify(self.events)
+        self.sample()
+
+    def _refresh_routable(self):
+        # Routing (including client failover) only uses online regions that are not draining.
+        self.online_regions = tuple(i for i, p in enumerate(self.pools) if p.online and not p.draining)
+
+    def drain_region(self, index):
+        """Stop routing new requests to a region; its accepted work still finishes.
+
+        Requests already travelling to the region, queued there or running there
+        complete normally (a graceful drain). Restore with set_region_online(index,
+        True); taking it offline while draining rejects whatever is left (a crash).
+        """
+        if type(index) is not int or not 0 <= index < len(self.pools):
+            raise ValueError("Choose a region in this session.")
+        pool = self.pools[index]
+        if not pool.online:
+            raise ValueError("Restore the region before draining it.")
+        if pool.draining:
+            return
+        pool.integrate_load(self.now)
+        pool.draining = True
+        self._refresh_routable()
         self.sample()
 
     def _push(self, now, kind, region, request):

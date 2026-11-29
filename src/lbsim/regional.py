@@ -39,7 +39,7 @@ class RegionalSimulation(LiveSimulation):
             bins = [dict(start=low+i*width, end=low+(i+1)*width, count=0) for i in range(count)]
             for v in values:
                 bins[min(count-1, int((v-low)/width))]['count'] += 1
-        regions = [dict(name=r['Region'], slots=r['Slots'], online=p.online,
+        regions = [dict(name=r['Region'], slots=r['Slots'], online=p.online, draining=p.draining,
             free_slots=r['Free'] if p.online else 0,
             running=r['Running'], waiting=r['Queued'], outbound=r['In transit'],
             queue_limit=p.region.queue_limit, cpu_occupancy=r['CPU / slots (%)']/100,
