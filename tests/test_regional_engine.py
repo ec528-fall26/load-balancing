@@ -244,5 +244,167 @@ class LiveTests(unittest.TestCase):
             Region('bad', slots_per_server=0)
 
 
+    def test_load_report_interval_zero_matches_live_load(self):
+        regions, matrix = PRESETS['US · balanced']
+        for policy in ('round_robin', 'least_loaded', 'nearest', 'nearest_under_load'):
+            with self.subTest(policy=policy):
+                live = LiveSimulation(regions, matrix, arrival_rate=150, policy=policy, seed=42)
+                zero = LiveSimulation(regions, matrix, arrival_rate=150, policy=policy, seed=42,
+                                      load_report_interval=0)
+                live.run_once(5)
+                zero.run_once(5)
+                self.assertEqual(zero.report(), live.report())
+                self.assertEqual(zero.response_sum, live.response_sum)
+                self.assertEqual(zero.load_reports, 0)
+
+    def test_delayed_load_reports_route_on_an_old_snapshot(self):
+        # Two equal regions; region a is nearer. Four 1 s requests arrive in the first second.
+        def run(interval):
+            sim = LiveSimulation([Region('a', 1, 4, 1, 10), Region('b', 1, 4, 1, 10)],
+                                 [[2, 12], [12, 2]], arrival_rate=4, service_min=1,
+                                 service_max=1, policy='least_loaded', seed=1,
+                                 load_report_interval=interval)
+            sim.run_once(1)
+            self.check_conservation(sim)
+            return sim
+        live, stale = run(0), run(1)
+        # Live load sees each request land, so traffic alternates.
+        self.assertEqual([p.completed for p in live.pools], [2, 2])
+        # The t=0 report says both regions are empty, so all four pick the nearer one.
+        self.assertEqual([p.completed for p in stale.pools], [4, 0])
+        self.assertEqual(stale.rejected, 0)
+        self.assertEqual(stale.load_reports, 2)
+
+    def test_stale_load_reports_hurt_load_aware_policies_not_round_robin(self):
+        regions, matrix = PRESETS['US · balanced']
+
+        def run(policy, interval):
+            sim = LiveSimulation(regions, matrix, arrival_rate=196, policy=policy, seed=42,
+                                 load_report_interval=interval)
+            sim.run_once(20)
+            self.check_conservation(sim)
+            return sim
+        for policy in ('least_loaded', 'nearest_under_load'):
+            with self.subTest(policy=policy):
+                current, stale = run(policy, 0), run(policy, 2)
+                self.assertEqual(current.rejected, 0)
+                self.assertGreater(stale.rejected, 0.2 * stale.offered)
+                self.assertGreater(stale.response_sum / stale.completed,
+                                   current.response_sum / current.completed)
+        # Round robin ignores load, so stale reports cannot change its decisions.
+        current, stale = run('round_robin', 0), run('round_robin', 2)
+        self.assertEqual(stale.report(), current.report())
+        self.assertEqual(stale.response_sum, current.response_sum)
+
+    def test_delayed_reports_do_not_depend_on_live_tick_size(self):
+        regions, matrix = PRESETS['US · balanced']
+        for weights, migration in ((None, False), ([70, 20, 10], True)):
+            results = []
+            for step, budget in ((0.05, 3), (0.5, 20000), (5, 7)):
+                sim = LiveSimulation(regions, matrix, arrival_rate=196, policy='least_loaded', seed=11,
+                                     client_weights=weights, client_migration=migration,
+                                     load_report_interval=0.3)
+                now = 0.0
+                while now < 15:
+                    now = min(15, round(now + step, 10))
+                    while not sim.advance(now, max_events=budget):
+                        pass
+                results.append((sim.offered, sim.completed, sim.rejected, sim.response_sum,
+                                sim.report(), sim.load_reports))
+            with self.subTest(clients=weights is not None):
+                self.assertEqual(results[0], results[1])
+                self.assertEqual(results[0], results[2])
+
+    def test_load_report_interval_validation(self):
+        regions, matrix = PRESETS['US · balanced']
+        for bad in (-1, 60.5, float('nan'), float('inf'), True, '1', None):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, 'Load report interval'):
+                    LiveSimulation(regions, matrix, load_report_interval=bad)
+
+    def test_drain_finishes_accepted_work_while_crash_rejects_it(self):
+        # Demo 3 failover scenario: us-east-1 goes down at 10 s with 15 requests running.
+        regions, matrix = PRESETS['US · balanced']
+
+        def make():
+            return LiveSimulation(regions, matrix, arrival_rate=55, service_min=0.1, service_max=1.0,
+                                  seed=42, policy='nearest', client_weights=[70, 20, 10],
+                                  client_migration=True)
+
+        def accepted(pool):
+            return pool.completed + pool.rejected + pool.running + len(pool.waiting) + pool.flying
+
+        crash, drain = make(), make()
+        for sim in (crash, drain):
+            sim.advance(10)
+        self.assertEqual(crash.pools[0].running, 15)
+        crash.set_region_online(0, False)
+        before, done, total = drain.rejected, drain.pools[0].completed, accepted(drain.pools[0])
+        drain.drain_region(0)
+        self.assertEqual(crash.rejected, 15)
+        self.assertEqual(drain.rejected, before)
+        for sim in (crash, drain):
+            for step in range(1, 101):
+                sim.advance(10 + step / 10)
+                self.check_conservation(sim)
+        east = drain.pools[0]
+        # Every accepted request finished and no new request was routed to the region.
+        self.assertEqual(east.completed - done, 15)
+        self.assertEqual(accepted(east), total)
+        self.assertEqual((east.running, len(east.waiting), east.flying), (0, 0, 0))
+        self.assertTrue(east.online and east.draining)
+        self.assertEqual(drain.rejected, 0)
+        # Restore ends the drain and the region serves new traffic again.
+        drain.set_region_online(0, True)
+        self.assertFalse(east.draining)
+        drain.advance(25)
+        self.check_conservation(drain)
+        self.assertGreater(accepted(east), total)
+
+    def test_drain_admits_requests_already_in_transit(self):
+        # One-second trip each way: requests are still travelling when the drain starts.
+        sim = LiveSimulation([Region('far', 1, 10, 1, 10), Region('near', 1, 10, 1, 10)],
+                             [[2000, 2000], [2000, 2000]], arrival_rate=4, service_min=0.5,
+                             service_max=0.5, policy='round_robin', seed=1)
+        sim.advance(0.6)
+        travelling = sim.pools[0].flying
+        self.assertGreater(travelling, 0)
+        sim.drain_region(0)
+        sim.set_rate(0)
+        sim.advance(10)
+        self.check_conservation(sim)
+        self.assertEqual(sim.rejected, 0)
+        self.assertEqual(sim.pools[0].completed, travelling)
+
+    def test_drain_controls_and_crash_while_draining(self):
+        regions, matrix = PRESETS['US · balanced']
+        sim = LiveSimulation(regions, matrix, arrival_rate=150, seed=3)
+        sim.advance(2)
+        for bad in (-1, 3, True, '0'):
+            with self.assertRaisesRegex(ValueError, 'Choose a region'):
+                sim.drain_region(bad)
+        sim.drain_region(1)
+        sim.drain_region(1)  # idempotent
+        self.assertEqual(sim.online_regions, (0, 2))
+        left = sim.pools[1].running + len(sim.pools[1].waiting) + sim.pools[1].flying
+        before = sim.rejected
+        sim.set_region_online(1, False)  # crash during a drain rejects what is left
+        self.assertEqual(sim.rejected - before, left)
+        self.assertFalse(sim.pools[1].draining)
+        with self.assertRaisesRegex(ValueError, 'Restore the region'):
+            sim.drain_region(1)
+        sim.set_region_online(1, True)
+        self.assertEqual(sim.online_regions, (0, 1, 2))
+        # With every region draining, new arrivals are rejected but accepted work finishes.
+        for index in range(3):
+            sim.drain_region(index)
+        in_progress = sum(p.running + len(p.waiting) + p.flying for p in sim.pools)
+        offered, rejected = sim.offered, sim.rejected
+        sim.advance(4)
+        self.check_conservation(sim)
+        self.assertEqual(sim.rejected - rejected, sim.offered - offered)
+        self.assertEqual(sum(p.running + len(p.waiting) + p.flying for p in sim.pools), 0)
+        self.assertGreater(in_progress, 0)
+
 if __name__ == '__main__':
     unittest.main()

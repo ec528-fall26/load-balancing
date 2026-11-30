@@ -325,3 +325,37 @@ test("regional mobile setup closes after run/start and live telemetry fits the v
   });
   await page.getByRole("button", { name: "Stop session", exact: true }).click();
 });
+
+test("draining a region keeps it online, stops new traffic, and restore resumes it", async ({
+  page,
+}) => {
+  await page.goto("/setup");
+  await regions(page);
+  await select(page, "Regional preset", "US · balanced");
+  await smallTraffic(page);
+  await select(page, "Execution", "Continuous");
+  await page
+    .getByRole("button", { name: "Start continuous simulation", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Pause session", exact: true }),
+  ).toBeVisible();
+  const region = page.getByLabel("Region us-east-1", { exact: true });
+  const drain = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/sessions/") &&
+      r.request().method() === "POST" &&
+      r.request().postDataJSON()?.action === "drain_region",
+  );
+  await region.getByRole("button", { name: "Drain us-east-1" }).click();
+  const snapshot = await (await drain).json();
+  expect(snapshot.regions[0]).toMatchObject({ online: true, draining: true });
+  await expect(region.getByText(/^Drain(ing|ed)$/)).toBeVisible();
+  await expect(region.getByRole("button", { name: "Drain us-east-1" })).toHaveCount(0);
+  await expect(region.getByRole("button", { name: "Take us-east-1 offline" })).toBeVisible();
+  await page.reload();
+  await expect(region.getByText(/^Drain(ing|ed)$/)).toBeVisible();
+  await region.getByRole("button", { name: "Restore us-east-1" }).click();
+  await expect(region.getByText(/^Drain(ing|ed)$/)).toHaveCount(0);
+  await expect(region.getByRole("button", { name: "Drain us-east-1" })).toBeVisible();
+});

@@ -1,4 +1,5 @@
 "use client";
+import { DEFAULT_WRITE_SPEED_MIB_S } from "@/lib/engine";
 import { useMemo } from "react";
 import {
   OutcomeChart,
@@ -6,6 +7,8 @@ import {
   UtilizationChart,
   histogram,
 } from "./chart";
+import { metricHelp } from "@/lib/metric-help";
+import { ParameterHelp } from "./parameter-help";
 import { LatencyBreakdown } from "./latency-breakdown";
 import { Datacenter } from "./datacenter";
 import { Run, policies } from "@/lib/engine";
@@ -63,16 +66,22 @@ export function Results({ run }: { run: Run }) {
           s arrival window · seed {c.seed} · {policies[c.policy]}
         </p>
       </div>
-      {c.request_model==="cpu_io"&&<p className="caption">CPU → I/O → CPU · {c.io_heavy_probability!==undefined?`${(c.io_heavy_probability*100).toFixed(0)}% I/O-heavy requests`:`${((c.io_fraction??0)*100).toFixed(0)}% I/O`} · {c.outstanding_limit} outstanding places per server · Mean CPU queue delay: {seconds(s.mean_cpu_queue_wait??null)}. Shared I/O: {c.io_capacity??64} operations at once. I/O releases CPU but retains admission capacity.</p>}
+      {c.request_model==="cpu_io"&&<p className="caption">CPU → I/O → CPU · {c.disk ? `Disk: ${(c.disk.read_fraction * 100).toFixed(0)}% reads at ${c.disk.read_ms} ms; writes at ${c.disk.write_ms} ms base${c.disk.write_size_kib ? ` plus ${c.disk.write_size_kib} KiB at ${c.disk.write_speed_mib_s ?? DEFAULT_WRITE_SPEED_MIB_S} MiB/s` : ""}` : c.io_heavy_probability!==undefined?`${(c.io_heavy_probability*100).toFixed(0)}% I/O-heavy requests`:`${((c.io_fraction??0)*100).toFixed(0)}% I/O share`} · {c.outstanding_limit} outstanding places per server · Mean CPU queue delay: {seconds(s.mean_cpu_queue_wait??null)}. Shared I/O: {c.io_capacity??64} operations at once. I/O releases CPU but retains admission capacity.</p>}
       <dl className="grid grid-cols-2 gap-6 border-y py-5 xl:grid-cols-4">
         {[
-          ["Completed requests", s.completed_count.toLocaleString()],
-          ["Rejected requests", s.rejected_count.toLocaleString()],
-          ["Average response time", seconds(s.mean_response_time)],
-          ["p95 response time", seconds(s.p95_response_time)],
-        ].map(([label, value]) => (
+          ["Completed requests", s.completed_count.toLocaleString(), metricHelp.completed],
+          ["Rejected requests", s.rejected_count.toLocaleString(), metricHelp.rejected],
+          ...(s.retry_attempts === undefined ? [] : [
+            ["Retry attempts", s.retry_attempts.toLocaleString(), "Additional attempts after rejection. Completed and rejected totals each count original requests once."],
+          ]),
+          ["Average response time", seconds(s.mean_response_time), metricHelp.mean],
+          ["p95 response time", seconds(s.p95_response_time), metricHelp.p95],
+        ].map(([label, value, description]) => (
           <div key={label}>
-            <dt className="text-sm text-muted-foreground">{label}</dt>
+            <dt className="flex items-center gap-1 text-sm text-muted-foreground">
+              {label}
+              <ParameterHelp label={label} description={description} />
+            </dt>
             <dd className="mt-1 text-2xl font-semibold tabular-nums">
               {value}
             </dd>
@@ -111,7 +120,7 @@ export function Results({ run }: { run: Run }) {
       <p className="caption">
         Response times include queue waiting and service, in simulated seconds.
       </p>
-      {c.request_model==="cpu_io"&&<LatencyBreakdown metrics={s}/>}
+      {c.request_model==="cpu_io"&&<LatencyBreakdown metrics={s} disk={s.io_resource?.disk_completed}/>}
       <Tabs defaultValue="Overview" className="min-w-0">
         <TabsList>
           {["Overview", "Datacenter", "Server details"].map((t) => (

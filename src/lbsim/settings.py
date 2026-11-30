@@ -41,8 +41,34 @@ def validate_config(values: Mapping, *, allow_manual_repair: bool = False) -> di
             errors.append('io_fraction: use a finite fraction from zero to 0.99')
         if type(cap) is not int or cap < 1:
             errors.append('outstanding_limit: use a positive integer per server')
-    elif any(k in values for k in ('io_fraction', 'outstanding_limit', 'io_capacity', 'io_heavy_probability')):
+        if 'disk' in values:
+            disk = values['disk']
+            bounds = {'read_fraction': (0, 1), 'read_ms': (.001, 60000), 'write_ms': (.001, 60000)}
+            optional = {'write_size_kib': (0, 65536), 'write_speed_mib_s': (2, 10000)}
+            if (not isinstance(disk, Mapping) or not bounds.keys() <= disk.keys()
+                    or not disk.keys() <= bounds.keys() | optional.keys()):
+                errors.append('disk: set read_fraction, read_ms and write_ms')
+            else:
+                for key, value in disk.items():
+                    minimum, maximum = (bounds | optional)[key]
+                    if type(value) not in (int, float) or not isfinite(value) or not minimum <= value <= maximum:
+                        errors.append(f'disk.{key}: use a finite value from {minimum} to {maximum}')
+    elif any(k in values for k in ('io_fraction', 'outstanding_limit', 'io_capacity', 'io_heavy_probability', 'disk')):
         errors.append('request_model: CPU/I/O settings require the cpu_io model')
+    retry = values.get("retry")
+    if "retry" in values:
+        if model != "simple":
+            errors.append("retry: client retries require the simple request model")
+        if not isinstance(retry, Mapping) or retry.keys() != {"mode", "limit", "base_ms"}:
+            errors.append("retry: set mode, limit and base_ms")
+        else:
+            if retry["mode"] not in ("off", "immediate", "backoff"):
+                errors.append("retry.mode: choose off, immediate or backoff")
+            if type(retry["limit"]) is not int or not 1 <= retry["limit"] <= 5:
+                errors.append("retry.limit: use 1–5 retries per request")
+            base = retry["base_ms"]
+            if type(base) not in (int, float) or not isfinite(base) or not 1 <= base <= 10000:
+                errors.append("retry.base_ms: use 1–10,000 milliseconds")
     rates = values.get("processing_rates")
     if rates is not None:
         if type(rates) not in (list, tuple):
@@ -92,4 +118,8 @@ def validate_config(values: Mapping, *, allow_manual_repair: bool = False) -> di
     if model == 'cpu_io':
         config.update(request_model=model, io_fraction=fraction, outstanding_limit=cap, io_capacity=io_capacity)
         if mix is not None: config["io_heavy_probability"] = mix
+        if 'disk' in values:
+            config['disk'] = dict(values['disk'])
+    if retry is not None and retry["mode"] != "off":
+        config["retry"] = dict(retry)
     return config

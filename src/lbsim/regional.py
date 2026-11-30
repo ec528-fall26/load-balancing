@@ -18,7 +18,8 @@ class RegionalSimulation(LiveSimulation):
             arrival_rate=config['arrival_rate'], service_min=config['service_min'],
             service_max=config['service_max'], source=config['source'],
             policy=config['policy'], seed=config['seed'], client_latency_ms=config['client_latency_ms'],
-            client_weights=config.get('client_weights'), client_migration=config.get('client_migration', False))
+            client_weights=config.get('client_weights'), client_migration=config.get('client_migration', False),
+            load_report_interval=config.get('load_report_interval', 0.0))
         self.responses = deque(maxlen=response_window)
         for p in self.pools:
             p.responses = deque(maxlen=response_window)
@@ -38,7 +39,7 @@ class RegionalSimulation(LiveSimulation):
             bins = [dict(start=low+i*width, end=low+(i+1)*width, count=0) for i in range(count)]
             for v in values:
                 bins[min(count-1, int((v-low)/width))]['count'] += 1
-        regions = [dict(name=r['Region'], slots=r['Slots'], online=p.online,
+        regions = [dict(name=r['Region'], slots=r['Slots'], online=p.online, draining=p.draining,
             free_slots=r['Free'] if p.online else 0,
             running=r['Running'], waiting=r['Queued'], outbound=r['In transit'],
             queue_limit=p.region.queue_limit, cpu_occupancy=r['CPU / slots (%)']/100,
@@ -57,7 +58,7 @@ class RegionalSimulation(LiveSimulation):
             histogram=dict(scope='recent_completed_responses', bins=bins), regions=regions,
             history=[dict(simulation_time=h['Time (s)'], running=h['Running'], waiting=h['Queued'],
                           in_transit=h['In transit']) for h in list(self.history)[-history_limit:]] if history_limit else [],
-            history_limit=self.history.maxlen, telemetry='immediate',
+            history_limit=self.history.maxlen, telemetry='delayed' if self.load_report_interval else 'immediate',
             retention=dict(pending_events=len(self.events), response_values=len(values),
                            history_points=len(self.history)))
         if self.clients:

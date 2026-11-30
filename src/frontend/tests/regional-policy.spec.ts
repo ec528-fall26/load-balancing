@@ -56,3 +56,40 @@ test("nearest region under 90% load stays local and spills over instead of rejec
     fullPage: true,
   });
 });
+
+test("delayed load reports reach the API and herd least-loaded traffic", async ({
+  page,
+}) => {
+  await page.goto("/setup");
+  await select(page, "Topology", "Regions");
+  await select(page, "Regional preset", "US · balanced");
+  await select(page, "Regional routing policy", "Least loaded region");
+  for (const [name, value] of [
+    ["Requests per second", "196"],
+    ["Min service (s)", "0.1"],
+    ["Max service (s)", "1"],
+    ["Arrival window (seconds)", "20"],
+    ["Load report interval (s)", "2"],
+  ])
+    await page.getByRole("spinbutton", { name, exact: true }).fill(value);
+  const response = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === "/api/regions/run",
+  );
+  await page
+    .getByRole("button", { name: "Run simulation", exact: true })
+    .click();
+  const stale = await (await response).json();
+  expect(stale.config.load_report_interval).toBe(2);
+  expect(stale.summary.telemetry).toBe("delayed");
+  expect(stale.summary.totals.offered).toBe(3920);
+  expect(stale.summary.totals.rejected).toBeGreaterThan(784);
+  await expect(
+    page.getByText("routing uses load reports refreshed every 2 s.", {
+      exact: false,
+    }),
+  ).toBeVisible();
+  await page.screenshot({
+    path: "test-results/regional-delayed-load-reports.png",
+    fullPage: true,
+  });
+});

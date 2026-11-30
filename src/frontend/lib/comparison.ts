@@ -1,6 +1,6 @@
-import { policies } from "./engine";
+import { defaultRetry, policies, retryModes } from "./engine";
 import { regionalPolicies } from "./policy-metadata";
-import type { Config, Run } from "./engine";
+import { DEFAULT_WRITE_SPEED_MIB_S, type Config, type Run } from "./engine";
 import type { RegionalConfig, RegionalRun } from "./regions";
 import { validConfig, type ExecutionMode } from "./saved-setups";
 import {
@@ -33,6 +33,8 @@ export const configLabels: Record<keyof Config, string> = {
   outstanding_limit: "Outstanding limit per server",
   io_capacity: "Shared I/O concurrency",
   io_heavy_probability: "I/O-heavy request fraction",
+  disk: "Disk read/write timing",
+  retry: "Client retry policy",
 };
 export type Setting = {
   key: string;
@@ -117,6 +119,18 @@ export function settings(config: CompareConfig): Setting[] {
         {key:"io_capacity",label:"Shared I/O concurrency",group:"Capacity",value:config.io_capacity??64,step:1},
         ...(config.io_heavy_probability!==undefined?[{key:"io_heavy_probability",label:"I/O-heavy request fraction",group:"Workload",value:config.io_heavy_probability,step:.01}]:[]),
       ] : []),
+      ...(config.disk ? [
+        { key: "disk.read_fraction", label: "Disk read fraction", group: "Workload", value: config.disk.read_fraction, step: .01 },
+        { key: "disk.read_ms", label: "Disk read time (ms)", group: "Workload", value: config.disk.read_ms, step: .001 },
+        { key: "disk.write_ms", label: "Disk write time (ms)", group: "Workload", value: config.disk.write_ms, step: .001 },
+        { key: "disk.write_size_kib", label: "Disk write size (KiB)", group: "Workload", value: config.disk.write_size_kib ?? 0, step: .01 },
+        { key: "disk.write_speed_mib_s", label: "Disk write throughput (MiB/s)", group: "Workload", value: config.disk.write_speed_mib_s ?? DEFAULT_WRITE_SPEED_MIB_S, step: .01 },
+      ] : []),
+      ...(config.request_model !== "cpu_io" ? [
+        { key: "retry.mode", label: "Client retry policy", group: "Traffic", value: config.retry?.mode ?? defaultRetry.mode, options: retryModes },
+        { key: "retry.limit", label: "Max retries per request", group: "Traffic", value: config.retry?.limit ?? defaultRetry.limit, step: 1 },
+        { key: "retry.base_ms", label: "Base retry delay (ms)", group: "Traffic", value: config.retry?.base_ms ?? defaultRetry.base_ms, step: 1 },
+      ] : []),
       ...common,
       {
         key: "processing_rates",
@@ -146,6 +160,13 @@ export function settings(config: CompareConfig): Setting[] {
   }
   return [
     ...common,
+    {
+      key: "load_report_interval",
+      label: "Load report interval (s)",
+      group: "Routing",
+      value: config.load_report_interval ?? 0,
+      step: 0.25,
+    },
     ...config.regions.flatMap((r, i) => [
       ...(
         [
@@ -211,6 +232,7 @@ export function updateSetting(
     string,
     unknown
   >;
+  if (parts[0] === "retry" && !target.retry) target.retry = { ...defaultRetry };
   for (const part of parts.slice(0, -1))
     target = target[part] as Record<string, unknown>;
   target[parts.at(-1)!] = value;
@@ -265,6 +287,10 @@ export function validWorkspaceConfig(
     c.client_latency_ms.length === c.regions.length &&
     c.client_latency_ms.every((n) => num(n) && n >= 0 && n <= 60000) &&
     Object.hasOwn(regionalPolicies, c.policy) &&
+    (c.load_report_interval === undefined ||
+      (num(c.load_report_interval) &&
+        c.load_report_interval >= 0 &&
+        c.load_report_interval <= 60)) &&
     int(c.seed, 0, 2 ** 32 - 1) &&
     num(c.arrival_rate) &&
     c.arrival_rate >= 0 &&
@@ -289,9 +315,11 @@ export type ComparisonRun = {
     Run["summary"],
     | "completed_count"
     | "rejected_count"
+    | "retry_attempts"
     | "mean_response_time"
     | "p95_response_time"
     | "per_server_utilization"
+    | "workload_sha256"
   >;
 };
 export function compactRun(run: Run): ComparisonRun {
@@ -301,9 +329,11 @@ export function compactRun(run: Run): ComparisonRun {
     summary: {
       completed_count: s.completed_count,
       rejected_count: s.rejected_count,
+      retry_attempts: s.retry_attempts,
       mean_response_time: s.mean_response_time,
       p95_response_time: s.p95_response_time,
       per_server_utilization: s.per_server_utilization,
+      workload_sha256: s.workload_sha256,
     },
   };
 }

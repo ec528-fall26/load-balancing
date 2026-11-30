@@ -5,6 +5,31 @@ export function validServerCount(count: number): boolean {
   return Number.isSafeInteger(count) && count >= 1 && count <= MAX_SINGLE_POOL_SERVERS;
 }
 
+export type DiskConfig = {
+  read_fraction: number;
+  read_ms: number;
+  write_ms: number;
+  write_size_kib?: number;
+  write_speed_mib_s?: number;
+};
+
+export const DEFAULT_WRITE_SPEED_MIB_S = 100;
+export type DiskCounts = { read: number; write: number };
+
+export const retryModes = {
+  off: "Off",
+  immediate: "Immediate retries",
+  backoff: "Exponential backoff with jitter",
+} as const;
+
+export type RetryConfig = {
+  mode: keyof typeof retryModes;
+  limit: number;
+  base_ms: number;
+};
+
+export const defaultRetry: RetryConfig = { mode: "off", limit: 3, base_ms: 100 };
+
 export type Config = {
   server_count: number;
   concurrency: number;
@@ -25,15 +50,22 @@ export type Config = {
   outstanding_limit?: number;
   io_capacity?: number;
   io_heavy_probability?: number;
+  disk?: DiskConfig;
+  retry?: RetryConfig;
 };
+export function withoutRetries({ retry: _retry, ...config }: Config): Config {
+  return config;
+}
+
 export type Event = [number, number, number, number, string, number, number?, number?, number?, number?];
 export type Summary = {
   request_model?: "cpu_io";
+  workload_sha256?: string;
   mean_cpu_queue_wait?: number | null;
   mean_io_queue_wait?: number|null;
   mean_cpu_service_time?: number|null;
   mean_io_service_time?: number|null;
-  io_resource?: {capacity:number;utilization:number;peak_queue:number};
+  io_resource?: {capacity:number;utilization:number;peak_queue:number;disk_completed?:DiskCounts};
   per_server_mean_io_waiting?: Record<string,number>;
   per_server_mean_cpu_queued?: Record<string,number>;
   histogram?: {
@@ -44,6 +76,7 @@ export type Summary = {
   event_count?: number;
   completed_count: number;
   rejected_count: number;
+  retry_attempts?: number;
   mean_response_time: number | null;
   p95_response_time: number | null;
   response_times: number[];

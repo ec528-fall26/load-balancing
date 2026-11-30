@@ -2,15 +2,15 @@
 import Link from "next/link";
 import { Separator } from "@/components/ui/separator";
 import { Play, LoaderCircle } from "lucide-react";
-import { policies, validServerCount, type Config } from "@/lib/engine";
+import { defaultRetry, policies, retryModes, validServerCount, withoutRetries, type Config, type RetryConfig } from "@/lib/engine";
 import { regionalPolicies } from "@/lib/policy-metadata";
 import {
   FanoutDispatchMode,
   FanoutFields,
   FanoutTraceOptions,
   FanoutWidth,
-  ParameterHelp,
 } from "@/components/fanout-fields";
+import { ParameterHelp } from "@/components/parameter-help";
 import type { ShardedConfig } from "@/lib/fanout";
 import { withoutRegionalClients, type RegionalTopology } from "@/lib/regions";
 import { RegionalSettings } from "@/components/regional-settings";
@@ -101,14 +101,15 @@ export function LabControls(p: Props) {
     value: string,
     options: Record<string, string>,
     onChange: (v: string) => void,
+    help?: string,
   ) => (
     <Field>
       <div className="flex items-center gap-1">
         <FieldLabel htmlFor={`setup-${label}`}>{label}</FieldLabel>
-        {label === "Topology" && (
+        {(help || label === "Topology") && (
           <ParameterHelp
             label={label}
-            description="Choose a single server pool, multiple regions, or a coordinator that sends work to a fleet of shards."
+            description={help ?? "Choose a single server pool, multiple regions, or a coordinator that sends work to a fleet of shards."}
           />
         )}
       </div>
@@ -191,6 +192,7 @@ export function LabControls(p: Props) {
                   <FieldGroup className="grid gap-4 sm:grid-cols-2">
                     <NumberField
                       label="Server count"
+                      help="Number of routing targets in the single pool."
                       value={c.server_count}
                       commitOnBlur={!!c.processing_rates}
                       onChange={(server_count) => {
@@ -207,6 +209,7 @@ export function LabControls(p: Props) {
                     />
                     <NumberField
                       label="Slots per server"
+                      help="Number of requests each server can execute at once. A staged request releases its slot while waiting on I/O."
                       value={c.concurrency}
                       onChange={(n) => p.onChange({ ...c, concurrency: n })}
                     />
@@ -274,6 +277,7 @@ export function LabControls(p: Props) {
                     <FieldGroup className="grid gap-4 sm:grid-cols-2">
                       <NumberField
                         label="Requests per second"
+                        help="Offered arrival rate. A one-shot run generates arrivals for the configured window, then drains."
                         value={c.arrival_rate}
                         step={0.01}
                         onChange={(n) => p.onChange({ ...c, arrival_rate: n })}
@@ -291,6 +295,38 @@ export function LabControls(p: Props) {
                             : p.onRegionalPolicy(v),
                       )}
                     </FieldGroup>
+                    {single && !continuous && c.request_model !== "cpu_io" && (
+                      <FieldGroup>
+                        {select(
+                          "Client retry policy",
+                          c.retry?.mode ?? "off",
+                          retryModes,
+                          (mode) => p.onChange(mode === "off" ? withoutRetries(c) : {
+                            ...c,
+                            retry: { ...(c.retry ?? defaultRetry), mode: mode as RetryConfig["mode"] },
+                          }),
+                          "Clients can retry rejected admissions. Immediate retries add load right away; backoff spreads attempts over time.",
+                        )}
+                        {c.retry && c.retry.mode !== "off" && (
+                          <FieldGroup className="grid gap-4 sm:grid-cols-2">
+                            <NumberField
+                              label="Max retries per request"
+                              value={c.retry.limit}
+                              help="Number of extra attempts after the original request is rejected. Range 1–5."
+                              onChange={(limit) => p.onChange({ ...c, retry: { ...c.retry!, limit } })}
+                            />
+                            {c.retry.mode === "backoff" && (
+                              <NumberField
+                                label="Base retry delay (ms)"
+                                value={c.retry.base_ms}
+                                help="First retry waits 50–100% of this delay. The delay range doubles with each retry."
+                                onChange={(base_ms) => p.onChange({ ...c, retry: { ...c.retry!, base_ms } })}
+                              />
+                            )}
+                          </FieldGroup>
+                        )}
+                      </FieldGroup>
+                    )}
                     {!single && continuous && (
                       <FieldGroup>
                         {select(
@@ -362,12 +398,14 @@ export function LabControls(p: Props) {
                     <FieldGroup className="grid gap-4 sm:grid-cols-2">
                       <NumberField
                         label="Min service (s)"
+                        help="Lower bound for generated work. When disk timing is enabled, read and write duration are set separately."
                         value={c.service_min}
                         step={0.001}
                         onChange={(n) => p.onChange({ ...c, service_min: n })}
                       />
                       <NumberField
                         label="Max service (s)"
+                        help="Upper bound for generated work. Increasing the range can create more variation in queue waiting."
                         value={c.service_max}
                         step={0.001}
                         onChange={(n) => p.onChange({ ...c, service_max: n })}
@@ -419,6 +457,7 @@ export function LabControls(p: Props) {
                     {p.execution === "one_shot" && (
                       <NumberField
                         label="Arrival window (seconds)"
+                        help="New arrivals stop after this simulated time. Admitted requests can finish during draining."
                         value={c.duration}
                         step={0.01}
                         onChange={(n) => p.onChange({ ...c, duration: n })}

@@ -84,7 +84,8 @@ export function RegionalSettings({
                   return weights[index] ?? 1;
                 }),
                 client_migration: value.client_migration,
-              } : topology));
+                load_report_interval: value.load_report_interval,
+              } : { ...topology, load_report_interval: value.load_report_interval }));
             }
           }}
         >
@@ -127,6 +128,15 @@ export function RegionalSettings({
         </FieldDescription>
       </Field>
       </>}
+      <NumberField
+        label="Load report interval (s)"
+        value={value.load_report_interval ?? 0}
+        step={0.25}
+        help="How often the router learns each region's load. 0 = always current. Larger values route on older load numbers, so many requests can pile onto the region that looked emptiest. Admission still uses the real queue."
+        onChange={(seconds) =>
+          onChange({ ...value, load_report_interval: seconds })
+        }
+      />
       {!regionalClients && <Field>
         <FieldLabel htmlFor="source-region">Source region</FieldLabel>
         <Select
