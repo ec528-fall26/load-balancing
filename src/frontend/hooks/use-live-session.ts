@@ -162,7 +162,7 @@ export function useLiveSession(enabled: boolean) {
     }, false);
   }
   async function command(
-    action: "pause" | "resume" | "set_rate" | "set_speed" | "fail_region" | "restore_region" | "fail_server",
+    action: "pause" | "resume" | "set_rate" | "set_speed" | "fail_region" | "restore_region" | "drain_region" | "fail_server",
     value?: number,
   ) {
     return operation(async () => {

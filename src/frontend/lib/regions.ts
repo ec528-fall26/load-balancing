@@ -14,6 +14,8 @@ export type RegionalTopology = {
   source: number;
   client_weights?: number[];
   client_migration?: boolean;
+  /** Seconds between load reports used by routing; 0 or absent = live load. */
+  load_report_interval?: number;
 };
 
 export const initialRegions: RegionalTopology = {
@@ -63,7 +65,7 @@ export type RegionalSummary = {
   topology: "regions";
   model: "aggregate_regional_pools";
   history_limit?: number;
-  telemetry?: "immediate";
+  telemetry?: "immediate" | "delayed";
   retention?: {pending_events:number;response_values:number;history_points:number};
   config: RegionalConfig;
   simulation_time: number;
@@ -94,6 +96,7 @@ export type RegionalSummary = {
     waiting: number;
     outbound: number;
     online?: boolean;
+    draining?: boolean;
     queue_limit: number;
     cpu_occupancy: number;
     compute: number;
@@ -225,6 +228,7 @@ export function acceptRegionalSummary(
         c(r.queue_limit) &&
         r.waiting <= r.queue_limit &&
         (r.online === undefined || typeof r.online === "boolean") &&
+        (r.draining === undefined || typeof r.draining === "boolean") &&
         (r.online === false
           ? r.free_slots === 0 && r.running === 0 && r.waiting === 0 && r.outbound === 0
           : r.free_slots === r.slots - r.running) &&

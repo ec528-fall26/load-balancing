@@ -179,7 +179,7 @@ class SessionRequest(BaseModel):
 class SessionCommand(BaseModel):
     model_config = ConfigDict(extra='forbid')
     action: Literal[
-        'pause', 'resume', 'set_rate', 'set_speed', 'fail_region', 'restore_region', 'fail_server'
+        'pause', 'resume', 'set_rate', 'set_speed', 'fail_region', 'restore_region', 'drain_region', 'fail_server'
     ]
     value: StrictFloat | StrictInt | None = None
 
@@ -212,7 +212,7 @@ def checked_session_config(values, limits, session_limits):
 def checked_regional_config(values, limits, session_limits, *, continuous=False):
     """Normalize a distinct regional schema; never reinterpret a server policy."""
     allowed = {'topology','regions','latency_ms','client_latency_ms','source','policy',
-               'arrival_rate','service_min','service_max','seed'} | ({'client_weights', 'client_migration'} if continuous else {'duration'})
+               'arrival_rate','service_min','service_max','seed','load_report_interval'} | ({'client_weights', 'client_migration'} if continuous else {'duration'})
     try:
         if set(values)-allowed or values.get('topology') != 'regions':
             raise ValueError('Use the regional schema; unknown fields or continuous duration are not allowed.')
@@ -252,7 +252,7 @@ def checked_regional_config(values, limits, session_limits, *, continuous=False)
         config = dict(topology='regions', regions=[asdict(r) for r in regions], latency_ms=matrix,
             client_latency_ms=values.get('client_latency_ms',matrix[source]), source=source,
             arrival_rate=rate,service_min=low,service_max=high,seed=seed,policy=values.get('policy','least_loaded'))
-        config.update({key: values[key] for key in ('client_weights', 'client_migration') if key in values})
+        config.update({key: values[key] for key in ('client_weights', 'client_migration', 'load_report_interval') if key in values})
         if 'client_weights' in values and values['client_weights'] is None:
             raise ValueError('Client weights must be an array.')
         # Verify the engine contract, including client RTT and regional policy.
@@ -279,7 +279,7 @@ def checked_command(action, value, session_limits):
     if action in ('pause', 'resume'):
         if value is not None:
             raise APIError(422, 'INVALID_COMMAND', 'Pause/resume commands do not take a value.')
-    elif action in ('fail_region', 'restore_region'):
+    elif action in ('fail_region', 'restore_region', 'drain_region'):
         if type(value) is not int or not 0 <= value < 12:
             raise APIError(422, 'INVALID_COMMAND', 'Provide a zero-based region index.')
     elif action == 'fail_server':

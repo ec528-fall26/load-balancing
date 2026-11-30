@@ -1,14 +1,15 @@
 """Incremental regional simulation, with a heap and bounded telemetry.
 
 Regions are aggregate compute pools, not individually scheduled servers. RTT is
-split equally between dispatch and response. Load reports are current in-process
-state; network latency does not delay telemetry in this model.
+split equally between dispatch and response. By default routing reads current
+load. With load_report_interval > 0 it reads a copy refreshed every interval
+seconds (delayed load reports); admission at the target always uses real state.
 """
 
 from collections import deque
 from dataclasses import dataclass, field
 from heapq import heapify, heappop, heappush
-from math import exp, isfinite, ceil
+from math import exp, floor, isfinite, ceil
 from random import Random
 from time import perf_counter
 
@@ -21,6 +22,8 @@ from lbsim.policies import RoutingContext, create_policy, supports_policy
 class Pool:
     region: Region
     online: bool = True
+    # Draining: no new routing, but in-transit, queued and running work finishes.
+    draining: bool = False
     running: int = 0
     flying: int = 0
     waiting: deque = field(default_factory=deque)
@@ -42,8 +45,11 @@ class LiveSimulation:
     def __init__(self, regions, latency_ms, *, arrival_rate=1000.0,
                  service_min=0.1, service_max=1.0, source=0,
                  policy='least_loaded', seed=42, client_latency_ms=None,
-                 client_weights=None, client_migration=False):
+                 client_weights=None, client_migration=False, load_report_interval=0.0):
         validate_topology(regions, latency_ms)
+        if (type(load_report_interval) not in (int, float) or not isfinite(load_report_interval)
+                or not 0 <= load_report_interval <= 60):
+            raise ValueError('Load report interval must be between 0 and 60 seconds.')
         if (type(source) is not int or not 0 <= source < len(regions)
                 or not supports_policy(policy, 'regions')):
             raise ValueError('Choose a valid source region and routing policy.')
@@ -56,6 +62,12 @@ class LiveSimulation:
         if len(self.client_latency_ms) != len(regions) or any(type(v) not in (int, float) or not isfinite(v) or not 0 <= v <= 60000 for v in self.client_latency_ms):
             raise ValueError("Client RTT needs one finite nonnegative value per region (at most 60,000 ms).")
         self.pools = [Pool(r) for r in regions]
+        # Delayed load reports: routing sees demand copied at multiples of the
+        # interval. 0 keeps the original behaviour (routing reads live demand).
+        self.load_report_interval = float(load_report_interval)
+        self.reported_demand = [0] * len(self.pools)
+        self.next_report = 0.0
+        self.load_reports = 0
         self.online_regions = tuple(range(len(self.pools)))
         self.source, self.policy = source, policy
         if type(client_migration) is not bool or (client_migration and client_weights is None):
@@ -93,12 +105,25 @@ class LiveSimulation:
         pool = self.pools[index]
         return pool.running + len(pool.waiting) + pool.flying
 
+    def _seen_demand(self, index):
+        """Demand as the router knows it: live, or from the latest load report."""
+        if not self.load_report_interval:
+            return self._demand(index)
+        return self.reported_demand[index]
+
+    def _take_load_report(self, now):
+        # Nothing changes between events, so the state before the first event at
+        # or after a report time equals the state at that report time.
+        self.reported_demand = [self._demand(i) for i in range(len(self.pools))]
+        self.load_reports += 1
+        self.next_report = (floor(now / self.load_report_interval) + 1) * self.load_report_interval
+
     def _fallback_regions(self):
-        return tuple(i for i in self.online_regions if self._demand(i) < self.regions[i].slots) or self.online_regions
+        return tuple(i for i in self.online_regions if self._seen_demand(i) < self.regions[i].slots) or self.online_regions
 
     def _make_router(self, latency, eligible):
         return create_policy(self.policy, RoutingContext(
-            len(self.pools), lambda i: self.pools[i].running, demand=self._demand,
+            len(self.pools), lambda i: self.pools[i].running, demand=self._seen_demand,
             capacity=lambda i: self.regions[i].slots, latency_ms=latency, eligible=eligible), 'regions')
 
     def _route(self):
@@ -106,7 +131,7 @@ class LiveSimulation:
             region = self.routing.choose()
             return region, self.client_latency_ms[region]
         origin, region = self.clients.preferred_route()
-        if not self.pools[region].online or self._demand(region) >= self.regions[region].slots:
+        if region not in self.online_regions or self._seen_demand(region) >= self.regions[region].slots:
             region = self.client_routing[origin].choose()
         self.clients.routed[origin][region] += 1
         return region, self.latency_ms[origin][region]
@@ -122,11 +147,13 @@ class LiveSimulation:
         if type(index) is not int or not 0 <= index < len(self.pools):
             raise ValueError("Choose a region in this session.")
         pool = self.pools[index]
-        if pool.online == online:
+        if pool.online == online and not pool.draining:
             return
         pool.integrate_load(self.now)
         pool.online = online
-        self.online_regions = tuple(i for i, p in enumerate(self.pools) if p.online)
+        # Restore ends a drain; a crash supersedes it.
+        pool.draining = False
+        self._refresh_routable()
         if not online:
             rejected = pool.running + pool.flying + len(pool.waiting)
             pool.rejected += rejected
@@ -137,6 +164,29 @@ class LiveSimulation:
             self.events = [event for event in self.events
                            if event[4] != index or event[3] == 'response']
             heapify(self.events)
+        self.sample()
+
+    def _refresh_routable(self):
+        # Routing (including client failover) only uses online regions that are not draining.
+        self.online_regions = tuple(i for i, p in enumerate(self.pools) if p.online and not p.draining)
+
+    def drain_region(self, index):
+        """Stop routing new requests to a region; its accepted work still finishes.
+
+        Requests already travelling to the region, queued there or running there
+        complete normally (a graceful drain). Restore with set_region_online(index,
+        True); taking it offline while draining rejects whatever is left (a crash).
+        """
+        if type(index) is not int or not 0 <= index < len(self.pools):
+            raise ValueError("Choose a region in this session.")
+        pool = self.pools[index]
+        if not pool.online:
+            raise ValueError("Restore the region before draining it.")
+        if pool.draining:
+            return
+        pool.integrate_load(self.now)
+        pool.draining = True
+        self._refresh_routable()
         self.sample()
 
     def _push(self, now, kind, region, request):
@@ -166,11 +216,14 @@ class LiveSimulation:
                 break
             if processed >= max_events or (deadline is not None and processed % 128 == 0 and perf_counter() >= deadline):
                 return False
+            next_time = min(next_arrival, next_event, next_sample)
+            if self.load_report_interval and next_time >= self.next_report:
+                self._take_load_report(next_time)
             processed += 1
             if next_sample <= min(next_event, next_arrival):
                 self.now = next_sample
                 self.clients.sample(self.online_regions,
-                                    [self._demand(i) / p.region.slots for i, p in enumerate(self.pools)],
+                                    [self._seen_demand(i) / p.region.slots for i, p in enumerate(self.pools)],
                                     self.client_migration)
             elif next_event <= next_arrival:
                 self.now, _, _, kind, region, request = heappop(self.events)

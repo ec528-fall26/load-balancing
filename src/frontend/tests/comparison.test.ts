@@ -81,3 +81,16 @@ test("regional clones change only the selected nested setting and leave the base
   assert.equal(metrics(compact).utilization, null);
   assert.equal("history" in compact.summary, false);
 });
+
+test("load report interval is a regional Compare setting with bounded values", async () => {
+  const { regionalFixture } = await import("./fixtures/regional-snapshot");
+  const { updateSetting, validCompareConfig, settingValue } = await import("../lib/comparison");
+  const base = { ...structuredClone(regionalFixture.config), duration: 1 };
+  assert.equal(settingValue(base, "load_report_interval"), "0");
+  const stale = updateSetting(base, "load_report_interval", 2);
+  assert.deepEqual(changedSettings(base, stale), ["load_report_interval"]);
+  assert.equal("load_report_interval" in base, false);
+  assert.ok(validCompareConfig(stale));
+  assert.equal(validCompareConfig({ ...stale, load_report_interval: -1 }), false);
+  assert.equal(validCompareConfig({ ...stale, load_report_interval: 61 }), false);
+});

@@ -157,6 +157,7 @@ The returned `session_id` is opaque. Commands are:
 {"action":"fail_server","value":0}
 {"action":"fail_region","value":0}
 {"action":"restore_region","value":0}
+{"action":"drain_region","value":0}
 ```
 
 Pause/resume do not accept values. Rate is finite, 0–100,000 requests/s;
@@ -289,7 +290,7 @@ Topology and execution are independent: the Lab supports single-pool or regional
 
 Each region is an aggregate FIFO compute pool. `servers × slots_per_server` sets pooled concurrent capacity; `servers × queue_per_server` sets pooled waiting capacity. Sampled service time is divided by `compute`. CPU occupancy is occupied slots / slots, not measured CPU usage. Load averages are exponentially weighted executing-plus-waiting demand at 60/300/900 seconds, initialized at zero. No per-server placement or failure behavior is implied.
 
-The directed `latency_ms` matrix describes illustrative regional RTT assumptions. Selecting a source region copies its row into `client_latency_ms`. The explicit client RTT vector is authoritative for request travel and can be edited independently. Each request travels half of that RTT to its target, then waits/computes, then travels half back. The matrix does not introduce additional inter-region hops or downstream calls. Telemetry is immediate, without network reporting delay.
+The directed `latency_ms` matrix describes illustrative regional RTT assumptions. Selecting a source region copies its row into `client_latency_ms`. The explicit client RTT vector is authoritative for request travel and can be edited independently. Each request travels half of that RTT to its target, then waits/computes, then travels half back. The matrix does not introduce additional inter-region hops or downstream calls. By default routing reads current load. Optional `load_report_interval` (seconds, 0–60, default 0) makes routing read load reports refreshed every interval instead: least-loaded, nearest-under-load, client failover and migration decisions use the latest report, while admission at the target still uses its real slots and queue. Snapshots report `telemetry: "delayed"` when the interval is positive.
 
 Regional policies are separate from individual-server least-active:
 
@@ -322,9 +323,12 @@ Regional configuration fields:
   "arrival_rate": 100,
   "service_min": 0.1,
   "service_max": 1,
-  "seed": 42
+  "seed": 42,
+  "load_report_interval": 0
 }
 ```
+
+`load_report_interval` is optional in one-shot and continuous regional runs. Reports are taken at 0, N, 2N, … seconds, before any event at that time; with 0 or omitted, results are identical to live load.
 
 Client RTT defaults to the source row if omitted. Names must be unique, trimmed and at most 64 characters; use 1–12 regions. Matrices/vectors must match region count, with finite nonnegative RTTs up to 60,000 ms. Regional capacity is capped across all regions at 100,000 servers, 400,000 processing slots, and 1,000,000 waiting places. Regional runs retain the existing one-shot request and runtime limits. Effective service times must be 1 ns–3,600 seconds; seed is an integer in `[0, 2^32−1]`.
 
@@ -344,9 +348,9 @@ Use the [Lab quick start](../README.md#quick-start) and the [regional walkthroug
 
 #### Manual datacenter outages
 
-In a continuous regional run, use **Take offline** or **Restore** on a
-datacenter card. The session API accepts `fail_region` and `restore_region`
-with the zero-based index in `value`. Commands take effect at the worker's
+In a continuous regional run, use **Drain**, **Take offline** or **Restore** on a
+datacenter card. The session API accepts `drain_region`, `fail_region` and
+`restore_region` with the zero-based index in `value`. Commands take effect at the worker's
 current simulation time and can be issued while paused.
 
 Taking a region offline rejects its running, queued, and outbound requests.
@@ -354,6 +358,15 @@ Responses already returning to clients still arrive. Every regional policy
 selects from healthy regions. If all regions are offline, new requests count
 as rejected without a destination. Restoring a region makes its slots
 available for new work. Rejected requests are never retried automatically.
+
+**Drain** is the graceful alternative: the region stays online but leaves
+routing immediately, so policies and client failover choose other regions.
+Requests already travelling to it, queued there or running there complete
+normally, and nothing is rejected. Snapshots report `draining: true` until
+**Restore**. **Take offline** during a drain rejects whatever is still in the
+region; after the drain empties it, taking it offline loses nothing. A region
+that is offline must be restored before it can be drained. Draining every
+region rejects new arrivals while accepted work finishes.
 
 ## Bounded one-shot responses and recorded playback
 
