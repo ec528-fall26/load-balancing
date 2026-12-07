@@ -342,7 +342,11 @@ The lifetime mean uses all completions. Global and regional p95 use their respec
 
 On Setup choose **Topology → Regions**, load a preset, edit capacities/compute and source/client/matrix RTTs, then independently select **Execution → One-shot / Continuous**. Regional cards show current capacity separately from task outcomes. Continuous controls, non-overlapping polling, stale-revision rejection and reconnect reuse A-10. Setup edits affect the next start; Lab live controls affect the active session. Draft topology/execution changes leave the active worker running. The API retires the old worker after its replacement starts successfully.
 
-Regional browser saves, replay and CSV exports remain unavailable pending a versioned regional export schema. Lab-to-Compare transfer now supports regional configurations for bounded baseline/variant runs; this does not introduce a saved regional-results schema. Regional sessions support manual outages and optional client migration. Database persistence and retries are outside the regional model.
+Regional sessions support manual outages, graceful drains, and optional client
+migration. Lab-to-Compare transfers regional configurations into fresh bounded
+runs, and Compare can export their configurations and metrics as CSV. The
+version-one per-run export and verified replay apply to simple single-pool
+runs. Database persistence and retries are outside the regional model.
 
 Use the [Lab quick start](../README.md#quick-start) and the [regional walkthrough](design-document.md#continuous-regional-outages-and-client-migration).
 
@@ -708,4 +712,7 @@ cover availability, regional outages, and scale.
 
 ### Regional extension
 
-Regional one-shot and continuous execution now share the Lab topology/execution controls. See [regional-api.md](#regional-api-and-frontend) for regional policies, preset/RTT settings, pooled-capacity assumptions, bounds and scope. Regional saves and exports remain unavailable pending a versioned schema. Compare captures regional configurations into fresh bounded cases while preserving the live session.
+Regional one-shot and continuous execution share the Lab topology and execution
+controls. See [Regional API and frontend](#regional-api-and-frontend) for
+policies, RTT settings, capacity assumptions, and export support. Sending a
+configuration to Compare preserves the live session.

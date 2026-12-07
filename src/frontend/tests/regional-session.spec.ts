@@ -286,6 +286,12 @@ test("regional continuous sessions reconnect, preserve active settings, drain, r
 test("regional mobile setup closes after run/start and live telemetry fits the viewport", async ({
   page,
 }) => {
+  const duplicateTicks: string[] = [];
+  page.on("console", (message) => {
+    if (/same key.*tick-/.test(message.text())) {
+      duplicateTicks.push(message.text());
+    }
+  });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/setup");
   await regions(page);
@@ -293,9 +299,17 @@ test("regional mobile setup closes after run/start and live telemetry fits the v
   await page
     .getByRole("spinbutton", { name: "Arrival window (seconds)", exact: true })
     .fill("1");
-  await page
-    .getByRole("button", { name: "Run simulation", exact: true })
-    .click();
+  const response = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === "/api/regions/run",
+  );
+  await page.getByRole("button", { name: "Run simulation", exact: true }).click();
+  const { summary } = await (await response).json();
+  expect(summary.histogram.bins.length).toBeGreaterThan(1);
+  const histogram = page.getByRole("img", {
+    name: /histogram of completed-request response times/i,
+  });
+  await expect(histogram.locator(".recharts-bar-rectangle")).toBeVisible();
+  await expect(histogram.getByText("0.022", { exact: true })).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(
     page.getByLabel("Regional results", { exact: true }),
@@ -324,6 +338,7 @@ test("regional mobile setup closes after run/start and live telemetry fits the v
     fullPage: true,
   });
   await page.getByRole("button", { name: "Stop session", exact: true }).click();
+  expect(duplicateTicks).toEqual([]);
 });
 
 test("draining a region keeps it online, stops new traffic, and restore resumes it", async ({
