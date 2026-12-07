@@ -1,5 +1,118 @@
 # Design Document
 
+## Final artifact guide
+
+Start with [Clean Ubuntu setup](#clean-ubuntu-setup), then follow the
+[README quick start](../README.md#quick-start) to run the API and Lab from
+`final-demo`. The experiments below use a local CPU and seeded synthetic
+workloads. They test routing and capacity tradeoffs under controlled conditions.
+
+### Clean Ubuntu setup
+
+The verification machine was Ubuntu 24.04.5 LTS on ARM64 with four CPU cores
+and 8 GiB of RAM. Use a Docker host or VM with comparable resources for the
+browser suite. To start with a fresh Docker container and expose the Lab on
+the host's loopback interface, run:
+
+```sh
+docker run --rm -it --name ec528-final-check --init --shm-size=1g \
+  -p 127.0.0.1:3000:3000 ubuntu:24.04 bash
+```
+
+Install the tools inside the container. The reference run used Ubuntu's
+Python 3.12.3, uv 0.13.7, Node 24.11.1, and npm 11.6.2. The Node download is
+verified against its published checksum.
+
+```bash
+set -e
+apt-get update
+apt-get install -y --no-install-recommends ca-certificates curl git python3 xz-utils time
+curl -fsSL https://astral.sh/uv/0.13.7/install.sh -o /tmp/install-uv.sh
+UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh /tmp/install-uv.sh
+
+case "$(uname -m)" in
+  x86_64) node_arch=x64 ;;
+  aarch64) node_arch=arm64 ;;
+  *) printf 'Unsupported architecture: %s\n' "$(uname -m)" >&2; exit 1 ;;
+esac
+node_dir="node-v24.11.1-linux-$node_arch"
+node_dist="https://nodejs.org/dist/v24.11.1"
+cd /tmp
+curl -fsSLO "$node_dist/$node_dir.tar.xz"
+curl -fsSLO "$node_dist/SHASUMS256.txt"
+awk -v archive="$node_dir.tar.xz" '$2 == archive { print }' SHASUMS256.txt | sha256sum -c -
+tar -xJf "$node_dir.tar.xz" -C /usr/local --strip-components=1
+mkdir -p /work
+cd /work
+```
+
+From `/work`, follow the [quick start](../README.md#quick-start). Use
+`docker exec -it -w /work/load-balancing ec528-final-check bash` for the second
+terminal. After `npm ci`, install Chromium and its system libraries in the
+container:
+
+```sh
+(cd src/frontend && npx --no-install playwright install --with-deps chromium)
+```
+
+For [verification](../README.md#verification), leave the API running and stop
+the interactive frontend so Playwright can start its own server on port 3000.
+
+### Reproduce the final claims
+
+Run from the repository root after `uv sync --locked`. Rerun outputs go under
+`experiments/results/final-rerun/`, which Git ignores.
+
+```sh
+mkdir -p experiments/results/final-rerun
+uv run --locked python experiments/compare_policies.py --include-least-outstanding \
+  --output experiments/results/final-rerun/policies
+uv run --locked python experiments/compare_disk.py \
+  > experiments/results/final-rerun/disk.json
+uv run --locked python experiments/reproduce_regional_outage.py \
+  > experiments/results/final-rerun/region.json
+uv run --locked python experiments/compare_crash_drain.py \
+  > experiments/results/final-rerun/drain.json
+```
+
+For playback, run the following in a separate terminal from the repository root:
+
+```sh
+uv run --locked python -m uvicorn lbsim.api:app --host 127.0.0.1 --port 8001 --workers 1
+```
+
+Then execute the harness from the repository root:
+
+```sh
+curl -fsS http://127.0.0.1:8001/health
+uv run --locked python experiments/pagination_scale.py --backend http://127.0.0.1:8001 \
+  --output "$PWD/experiments/results/final-rerun/pagination.json"
+```
+
+| Claim | Expected output and tolerance | Runtime |
+| --- | --- | --- |
+| [Routing near capacity](#demo-3-experiments) | `policies/report.json` covers 36 runs across 12 shared traces with exact public-API replays. At 90% nominal load, Round Robin, Least Active, and Least Outstanding average 2.13, 5.24, and 1.23 s p95 and 0.00%, 2.91%, and 0.00% rejection. Compare the displayed results to within 0.01 s and 0.01 percentage point. | Seconds |
+| [Shared disk contention](#final-experiment-shared-disk) | `disk.json` has the same workload hash for 50 and 250 ms writes. P95 rises from 60.435 to 3,303.738 ms, with 0 and 179 rejections. Allow 0.001 ms for rounding. | Seconds |
+| [Client retries](#client-retries-after-overload) | Follow the Compare walkthrough. Immediate retry completes one of two requests. Exponential backoff at 1,200 ms completes both. Compare counts extra attempts separately. | About a minute in the Lab |
+| [Delayed regional load reports](#delayed-load-reports-a-20) | The command in that section prints 12 rows. Least Loaded with a two-second report interval rejects 1,308 of 3,920 requests. Live reports reject zero. Compare integer counts exactly. | Seconds |
+| [Regional outage and recovery](#continuous-regional-outages-and-client-migration) | `region.json` reports exactly 15 interrupted requests and 387 new East-1 requests routed to East-2 with zero new rejections during the outage. Mean routed RTT rises from 2.0 to 9.0 ms. Compare RTT to 0.1 ms and busy slots to 0.1 slot. | Seconds |
+| [Graceful drain](#crash-vs-graceful-drain-a-21) | `drain.json` compares the same outage scenario. Crash loses 15 requests. Drain loses zero and finishes all 15 already accepted by the region, which is empty by 10.8 s. | Seconds |
+| [Playback at scale](#recorded-playback-and-scale) | `pagination.json` reports 7,870,218 and 4,097 initial decoded bytes for the 100-server run with 100,000 requests. The 174 pages reconstruct all 173,692 events. Compare counts and event contents exactly. | 1–3 minutes |
+
+Regional scripts apply transitions at fixed simulated times. Live Lab counts
+depend on when you activate a control. Playback byte counts refer to the
+initial response, and elapsed benchmark timings depend on the machine. The
+[claims and limitations](#5-claims-and-limitations) section describes model
+assumptions and the scope of the historical comparisons.
+
+### Clean-machine verification
+
+A fresh Ubuntu container reproduced the final experiment results. The full
+verification suite passed with 196 Python, 40 Node, and 56 Chromium tests,
+plus a successful production build and policy metadata check. In the browser,
+the **Read-heavy disk** comparison matched the CLI counts, rounded p95, and
+workload fingerprint, including the downloaded CSV.
+
 ## Load balancing simulator: implemented design (Demo 3)
 
 **Team:** Daniel Thomas, Kimone Walker, Neev Jain, Sean O'Connor
@@ -962,7 +1075,8 @@ window only. At 250 ms writes disk utilization rises from 45.24% to 99.8%.
 
 In the Lab, load **Read-heavy disk**, open Compare, and change only
 **Disk write time (ms)** to 250 in Variant A. Expect the same counts,
-and rounded p95.
+rounded p95, and **Offered workload matches**. Use **Download CSV** to retain
+the compared configurations and metrics.
 
 To compare write payloads, set **Write size (KiB)** in Setup, then change
 **Disk write size (KiB)** in Compare. Each write holds a shared disk slot for

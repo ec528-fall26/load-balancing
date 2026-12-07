@@ -95,6 +95,23 @@ export function ResponseChart({
   bins: HistogramBin[];
   p95: number | null;
 }) {
+  const start = bins[0]?.start ?? 0;
+  const end = bins.at(-1)?.end ?? 1;
+  // Constant simulated latencies can differ by a few rounding bits. Show
+  // sub-microsecond ranges as one bar instead of indistinguishable bins.
+  const nearlyConstant = end - start < 0.000001;
+  const center = (start + end) / 2;
+  const displayBins = nearlyConstant
+    ? [{
+        start,
+        end,
+        center,
+        count: bins.reduce((sum, bin) => sum + bin.count, 0),
+      }]
+    : bins;
+  const domain = nearlyConstant
+    ? [Math.max(0, center - 0.001), center + 0.001]
+    : [start, end];
   return (
     <ChartContainer
       config={config}
@@ -102,13 +119,18 @@ export function ResponseChart({
       role="img"
       aria-label="Histogram of completed-request response times with a p95 reference line"
     >
-      <BarChart accessibilityLayer data={bins} margin={{ left: 0, right: 18 }}>
+      <BarChart
+        accessibilityLayer
+        data={displayBins}
+        margin={{ left: 0, right: 18 }}
+      >
         <CartesianGrid vertical={false} />
         <XAxis
           type="number"
           dataKey="center"
-          domain={[bins[0]?.start ?? 0, bins.at(-1)?.end ?? 1]}
-          tickFormatter={(n) => Number(n).toFixed(2)}
+          domain={domain}
+          ticks={nearlyConstant ? [center] : undefined}
+          tickFormatter={(n) => Number(n).toFixed(nearlyConstant ? 3 : 2)}
           tickLine={false}
           axisLine={false}
         />
@@ -121,9 +143,10 @@ export function ResponseChart({
         <ChartTooltip
           labelFormatter={(_, payload) => {
             const b = payload[0]?.payload as HistogramBin | undefined;
-            return b
-              ? `${b.start.toFixed(3)}–${b.end.toFixed(3)} s`
-              : "Response time";
+            if (!b) return "Response time";
+            const low = b.start.toFixed(3);
+            const high = b.end.toFixed(3);
+            return low === high ? `${low} s` : `${low}–${high} s`;
           }}
           content={<ChartTooltipContent />}
         />
@@ -132,6 +155,7 @@ export function ResponseChart({
           dataKey="count"
           fill="var(--color-count)"
           radius={[3, 3, 0, 0]}
+          maxBarSize={nearlyConstant ? 32 : undefined}
         />
         {p95 !== null && (
           <ReferenceLine
