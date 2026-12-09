@@ -86,8 +86,14 @@ Then execute the harness from the repository root:
 ```sh
 curl -fsS http://127.0.0.1:8001/health
 uv run --locked python experiments/pagination_scale.py --backend http://127.0.0.1:8001 \
+  --final-playback-only \
   --output "$PWD/experiments/results/final-rerun/pagination.json"
 ```
+
+This command runs the 100-server, 100,000-request case. It prints
+`Final playback check passed` and exits successfully when the response sizes,
+page count, and reconstructed events match. The
+[full scale study](#recorded-playback-and-scale) uses the same harness.
 
 | Claim | Expected output and tolerance | Runtime |
 | --- | --- | --- |
