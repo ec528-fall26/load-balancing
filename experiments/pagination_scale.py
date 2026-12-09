@@ -40,7 +40,10 @@ def main(args):
     with httpx.Client(base_url=args.backend,timeout=35) as c:
         result['health']=c.get('/health').json()
         if not args.live_only:
-            for servers,rate in [(100,1000),(1000,10000),(1000,100000)]:
+            cases = [(100, 1000)]
+            if not args.final_playback_only:
+                cases.extend([(1000, 10000), (1000, 100000)])
+            for servers,rate in cases:
                 config=pool(servers,rate);sid=None
                 try:
                     legacy,lm=measure(c,'/v1/run',dict(config=config))
@@ -69,6 +72,16 @@ def main(args):
                     result['one_shot'].append(record);save();print(f'{servers} servers {rate}/s: legacy {lm["decoded_bytes"]:,}B -> bounded {bm["decoded_bytes"]:,}B; {pages} stable pages',flush=True)
                 finally:
                     if sid:c.delete('/v1/runs/'+sid).raise_for_status()
+            if args.final_playback_only:
+                expected = (7_870_218, 4_097, 174, 173_692)
+                actual = (lm['decoded_bytes'], bm['decoded_bytes'], pages, record['event_count'])
+                if actual != expected:
+                    raise AssertionError(
+                        'Final playback result differs from the artifact guide '
+                        f'(legacy bytes, bounded bytes, pages, events): expected {expected}, got {actual}'
+                    )
+                print(f'Final playback check passed: {record["event_count"]:,} matching events.')
+                return
             for rate in (10000,100000):
                 config=regions(rate);data,m=measure(c,'/v1/regions/run',dict(config=config));s=data['summary'];conserved(s)
                 assert s['totals']['offered']==100000 and s['totals']['running']+s['totals']['waiting']+s['totals']['in_transit']==0
@@ -102,4 +115,14 @@ def main(args):
     save()
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--backend',default='http://127.0.0.1:8001');p.add_argument('--seconds',type=float,default=8);p.add_argument('--live-only',action='store_true');p.add_argument('--output',default='pagination-scale.json');main(p.parse_args())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--backend', default='http://127.0.0.1:8001')
+    parser.add_argument('--seconds', type=float, default=8)
+    parser.add_argument('--output', default='pagination-scale.json')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--live-only', action='store_true')
+    modes.add_argument(
+        '--final-playback-only', action='store_true',
+        help='Verify the final artifact playback claim for 100 servers and 100,000 requests.',
+    )
+    main(parser.parse_args())
