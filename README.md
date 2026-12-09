@@ -13,6 +13,7 @@ downstream failures affect queues, rejected requests, and response times.
 A Next.js interface drives the Python simulator. The same seed lets you compare
 policies on identical offered workloads.
 
+[Watch the final presentation](https://drive.google.com/file/d/19igD4Nga62t8rC3mJCyNPwOQ16OpiGK5/view?usp=sharing) ·
 [Final artifact guide](docs/design-document.md#final-artifact-guide) ·
 [Simulation model](docs/simulation-model.md) · [API reference](docs/api.md)
 
