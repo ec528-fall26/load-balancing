@@ -107,7 +107,7 @@ the demo date. [Course submission instructions](https://ec528.github.io/ec528/fa
 | Demo 1 | `demo-1` | Slides, code, `docs/design-proposal.md` |
 | Demo 2 | `demo-2` | Slides, code, `docs/design-document.md`, demo video |
 | Demo 3 | `demo-3` | Slides, code, updated `docs/design-document.md`, demo video |
-| Final | `final-demo` | [Slides](slides/final-demo.pdf), code, artifact documentation, recorded video presentation |
+| Final | `final-demo` | [Slides](slides/final-demo.pdf), code, artifact documentation, [recorded video presentation](slides/final-video.md) |
 
 Earlier snapshots: [Demo 1 proposal](docs/design-proposal.md) and
 [slides](slides/demo-1.pdf) · [Demo 2 slides](slides/demo-2.pdf) and
